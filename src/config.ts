@@ -75,6 +75,15 @@ export const QCAW = '0xd2140E16aDf37194036865E90BbCA1139b739d0D';
  * contract whose feeBps() is not 0.
  */
 export const CAWNAME_MARKETPLACE = '';
+/**
+ * SHA-256 (lowercase hex, no 0x) of the AUDITED marketplace
+ * runtime bytecode. EMPTY until the final contract artifact
+ * is audited. Filling the address above REQUIRES filling
+ * this hash from that artifact, then a rebuild + version
+ * bump — writes fail closed while either is unset or the
+ * on-chain code hash differs.
+ */
+export const CAWNAME_MARKETPLACE_CODE_SHA256 = '';
 /** CAT42 on 42 Chain (18 decimals) — the SuperLike currency.
  *  Same contract the aggregator engine lists (aggEngine tokens). */
 export const CAT42 = '0x7386719EBbBeB4d810fF89027Bfb8A1CDf696310';
@@ -139,12 +148,14 @@ export const SEL = {
   isApprovedForAll: '0xe985e9c5',
   marketList: '0x50fd7367',
   marketCancel: '0x40e58ee5',
-  marketBuyWithMaxPrice: '0xacf391e8',
+  marketBuyWithMaxPriceAndMinDeposit: '0xdc5d6bcf',
   marketListingDetails: '0x3b418004',
   marketCancelStale: '0xe333b097',
   marketUpdatePrice: '0x82367b2d',
   marketGetListings: '0xc4b04518',
   marketFeeBps: '0x24a9d853',
+  marketCawName: '0xb4acc51c', // cawName()
+  marketQCaw: '0xbe5a3af0', // qCaw()
 } as const;
 
 /**

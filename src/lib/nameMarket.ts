@@ -12,13 +12,22 @@
  * is honestly unavailable: search still works, no listings are
  * invented, and every write builder refuses to run.
  */
-import { CAWNAME_MARKETPLACE, CAW_NAME, QCAW, SEL } from '../config';
+import {
+  CAWNAME_MARKETPLACE,
+  CAWNAME_MARKETPLACE_CODE_SHA256,
+  CAW_NAME,
+  QCAW,
+  SEL,
+} from '../config';
+import { getBytes, sha256 } from 'ethers';
+
 import {
   ethCall,
   ethCallBatch,
   qcawAllowance,
   qcawBalance,
   readUint,
+  rpc,
 } from './cawApi';
 import { encAddr, strip, word } from './cawCore';
 import type { NameEntry } from './nameDirectory';
@@ -97,7 +106,14 @@ export function filterNames(
     const l = listings.get(e.id.toString());
     return l && l.valid !== false ? l.price : null;
   };
+  const rank = (e: NameEntry): number => {
+    if (!q) return 0;
+    const n = e.name.toLowerCase();
+    return n === q ? 0 : n.startsWith(q) ? 1 : 2;
+  };
   out.sort((a, b) => {
+    const r = rank(a) - rank(b);
+    if (r !== 0) return r;
     switch (f.sort) {
       case 'alpha':
         return byAlpha(a, b);
@@ -370,50 +386,43 @@ export async function fetchNameDetails(
 
 /* ---------- writes (in-app wallet) ---------- */
 
-/* Getter-name candidates for the contract's immutable
- * CAWname / qCAW addresses. The deployed ABI is not pinned in
- * this repo yet, so writes fail closed unless one candidate
- * returns exactly the configured constant (a mismatching
- * return also fails closed). */
-const CAW_NAME_GETTERS = [
-  '0xb4acc51c', // cawName()
-  '0xaaa8bc6e', // CAW_NAME()
-  '0xa0905c78', // cawname()
-  '0xa123dc0f', // nameNft()
-];
-const QCAW_GETTERS = [
-  '0xbe5a3af0', // qCaw()
-  '0x5633e9be', // QCAW()
-  '0xdfdb4a86', // qcaw()
-  '0x3013ce29', // paymentToken()
-];
-
-async function verifyConstant(
-  getters: string[],
-  expected: string,
-): Promise<boolean> {
-  for (const sel of getters) {
-    const got = await ethCall(CAWNAME_MARKETPLACE, sel)
-      .then((h) => (strip(h).length >= 64 ? addrAt(strip(h), 0) : null))
-      .catch(() => null);
-    if (!got || /^0x0{40}$/i.test(got)) continue;
-    // A getter answered: it must be the expected contract.
-    return got.toLowerCase() === expected.toLowerCase();
-  }
-  return false;
-}
-
-/** Before ANY marketplace write: contract configured,
- *  feeBps() reads exactly 0, and its CAWname/qCAW constants
- *  verify against config. Fail closed otherwise. */
+/** Before ANY marketplace write, fail closed unless ALL hold:
+ *  - contract address configured;
+ *  - runtime bytecode SHA-256 equals the audited constant
+ *    (config CAWNAME_MARKETPLACE_CODE_SHA256);
+ *  - feeBps() reads exactly 0 (fixed selector);
+ *  - cawName() / qCaw() (fixed selectors) return exactly the
+ *    configured CAW_NAME / QCAW constants. */
 async function assertMarket(): Promise<void> {
   if (!marketConfigured()) throw new Error('market-not-configured');
+  if (!/^[0-9a-f]{64}$/.test(CAWNAME_MARKETPLACE_CODE_SHA256)) {
+    throw new Error('market-bytecode-unverified');
+  }
+  const code = await rpc('eth_getCode', [
+    CAWNAME_MARKETPLACE,
+    'latest',
+  ]).catch(() => null);
+  if (typeof code !== 'string' || code === '0x') {
+    throw new Error('market-bytecode-unverified');
+  }
+  const hash = sha256(getBytes(code)).replace(/^0x/, '');
+  if (hash !== CAWNAME_MARKETPLACE_CODE_SHA256) {
+    throw new Error('market-bytecode-unverified');
+  }
   const fee = await readUint(CAWNAME_MARKETPLACE, SEL.marketFeeBps);
   if (fee !== 0n) throw new Error('market-fee-not-zero');
-  const [nameOk, qcawOk] = await Promise.all([
-    verifyConstant(CAW_NAME_GETTERS, CAW_NAME),
-    verifyConstant(QCAW_GETTERS, QCAW),
+  const [nameHex, qcawHex] = await Promise.all([
+    ethCall(CAWNAME_MARKETPLACE, SEL.marketCawName).catch(() => null),
+    ethCall(CAWNAME_MARKETPLACE, SEL.marketQCaw).catch(() => null),
   ]);
+  const nameOk =
+    !!nameHex &&
+    strip(nameHex).length >= 64 &&
+    addrAt(strip(nameHex), 0).toLowerCase() === CAW_NAME.toLowerCase();
+  const qcawOk =
+    !!qcawHex &&
+    strip(qcawHex).length >= 64 &&
+    addrAt(strip(qcawHex), 0).toLowerCase() === QCAW.toLowerCase();
   if (!nameOk || !qcawOk) throw new Error('market-constants-unverified');
 }
 
@@ -517,6 +526,7 @@ export async function buyName(
   secret: string,
   tokenId: bigint,
   expectedPrice: bigint,
+  expectedDeposit: bigint,
 ): Promise<string> {
   await assertMarket();
   const signer = signerFor(kind, secret);
@@ -526,7 +536,9 @@ export async function buyName(
   if (
     !fresh.listing ||
     !fresh.valid ||
-    fresh.listing.price !== expectedPrice
+    fresh.listing.price !== expectedPrice ||
+    fresh.deposited === null ||
+    fresh.deposited < expectedDeposit
   ) {
     throw new Error('listing-changed');
   }
@@ -552,10 +564,14 @@ export async function buyName(
       SEL.approve + encAddr(CAWNAME_MARKETPLACE) + word(expectedPrice),
     );
   }
-  // buyWithMaxPrice pins the confirmed price on-chain too.
+  // buyWithMaxPriceAndMinDeposit pins BOTH the confirmed
+  // price and the confirmed deposited balance on-chain.
   return sendCalldata(
     signer,
     CAWNAME_MARKETPLACE,
-    SEL.marketBuyWithMaxPrice + word(tokenId) + word(expectedPrice),
+    SEL.marketBuyWithMaxPriceAndMinDeposit +
+      word(tokenId) +
+      word(expectedPrice) +
+      word(expectedDeposit),
   );
 }

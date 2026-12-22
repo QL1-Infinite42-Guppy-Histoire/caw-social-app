@@ -44,6 +44,16 @@ import { backArrow } from '../lib/rtl';
 const PAGE = 80;
 const shortAddr = (a: string) =>
   a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : a;
+/** Listing-price DISPLAY is integer-part only (user rule).
+ *  The raw price itself stays exact everywhere it matters:
+ *  input parsing, expectedPrice, allowance and the buy tx
+ *  all carry the full fractional amount. Deposited balances
+ *  still display exact decimals. */
+const fmtSignedExact = (wei: bigint): string =>
+  wei < 0n ? '-' + fmtExactDec(-wei, 18) : fmtExactDec(wei, 18);
+const fmtPriceInt = (wei: bigint): string =>
+  fmtExactDec(wei - (wei % 10n ** 18n), 18) +
+  (wei % 10n ** 18n !== 0n ? '+' : '');
 
 export function EthQl1DevModal({
   visible,
@@ -281,6 +291,12 @@ export default function NameMarketScreen({
           amount:
             deposited === null ? '?' : fmtExactDec(deposited, 18),
         }) +
+        (deposited !== null
+          ? '\n' +
+            tr('market.effective', {
+              amount: fmtSignedExact(freshPrice - deposited),
+            })
+          : '') +
         '\n' +
         tr('market.expires', {
           date: new Date(Number(expiresAt) * 1000).toLocaleString(),
@@ -289,10 +305,16 @@ export default function NameMarketScreen({
         { text: tr('common.close'), style: 'cancel' },
         {
           text: tr('market.buy'),
-          onPress: () =>
+          onPress: () => {
+            if (deposited === null) {
+              setStatus(tr('market.failed'));
+              return;
+            }
+            const minDeposit = deposited;
             runTx(entry, (kind, secret) =>
-              buyName(kind, secret, entry.id, freshPrice),
-            ),
+              buyName(kind, secret, entry.id, freshPrice, minDeposit),
+            );
+          },
         },
       ],
     );
@@ -529,8 +551,21 @@ export default function NameMarketScreen({
                     {listing ? (
                       <Text style={styles.price}>
                         {tr('market.price', {
-                          amount: fmtExactDec(listing.price, 18),
+                          amount: fmtPriceInt(listing.price),
                         })}
+                        {detail?.deposited !== null &&
+                        detail?.deposited !== undefined ? (
+                          <>
+                            {'\n'}
+                            <Text style={S.tiny}>
+                              {tr('market.effective', {
+                                amount: fmtSignedExact(
+                                  listing.price - detail.deposited,
+                                ),
+                              })}
+                            </Text>
+                          </>
+                        ) : null}
                         {'\n'}
                         <Text style={S.tiny}>
                           {listing.valid === false
@@ -663,6 +698,16 @@ export default function NameMarketScreen({
                 {tr('market.depositedAmount', {
                   amount: fmtExactDec(sheetDeposited, 18),
                 })}
+              </Text>
+            ) : null}
+            <Text style={styles.warn}>
+              {tr('market.depositListedWarn')}
+            </Text>
+            {sheetDeposited !== null &&
+            parseAmount(priceText) !== null &&
+            (parseAmount(priceText) as bigint) < sheetDeposited ? (
+              <Text style={styles.warn}>
+                {tr('market.priceBelowDeposit')}
               </Text>
             ) : null}
             <Pressable style={S.bigBtn} onPress={submitList}>

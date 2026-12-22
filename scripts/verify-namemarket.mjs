@@ -118,12 +118,17 @@ check(
     market.listingIsValid({ tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n, expiresAt: 999n }, '0x1111111111111111111111111111111111111111', true, 1000) === false,
 );
 check('marketplace starts unconfigured', config.CAWNAME_MARKETPLACE === '');
-check('market selectors pinned', config.SEL.marketBuyWithMaxPrice === '0xacf391e8' && config.SEL.marketListingDetails === '0x3b418004' && config.SEL.marketCancelStale === '0xe333b097' && config.SEL.marketUpdatePrice === '0x82367b2d' && config.SEL.marketFeeBps === '0x24a9d853' && !('marketBuy' in config.SEL));
+check('market selectors pinned', config.SEL.marketBuyWithMaxPriceAndMinDeposit === '0xdc5d6bcf' && config.SEL.marketListingDetails === '0x3b418004' && config.SEL.marketCancelStale === '0xe333b097' && config.SEL.marketUpdatePrice === '0x82367b2d' && config.SEL.marketFeeBps === '0x24a9d853' && !('marketBuy' in config.SEL));
 const marketSrc = readFileSync(new URL('../src/lib/nameMarket.ts', import.meta.url), 'utf8');
 check('allowance reset on any difference incl excess', marketSrc.includes('allow !== expectedPrice'));
 check('qCAW balance checked before approval', marketSrc.indexOf('qcawBalance(signer.address)') < marketSrc.indexOf('allow !== expectedPrice'));
-check('buy uses buyWithMaxPrice with expected price', marketSrc.includes('SEL.marketBuyWithMaxPrice + word(tokenId) + word(expectedPrice)'));
+check('buy uses buyWithMaxPriceAndMinDeposit', marketSrc.includes('SEL.marketBuyWithMaxPriceAndMinDeposit') && marketSrc.includes('word(expectedDeposit)'));
 check('fee + constants verified before writes', marketSrc.includes('market-fee-not-zero') && marketSrc.includes('market-constants-unverified'));
+check('bytecode sha256 verified before writes, constant empty pending audit', marketSrc.includes('market-bytecode-unverified') && marketSrc.includes('eth_getCode') && config.CAWNAME_MARKETPLACE_CODE_SHA256 === '');
+check('search rank exact>prefix>substring', (() => { const es=[{id:1n,name:'xabc'},{id:2n,name:'abc'},{id:3n,name:'abcd'}]; return ids(market.filterNames(es,new Map(),new Set(),{query:'abc',length:0,scope:'all',sort:'alpha'}))==='2,3,1'; })());
+const screenSrc = readFileSync(new URL('../src/screens/NameMarketScreen.tsx', import.meta.url), 'utf8');
+check('listing price display integer-part only, raw exact internally', screenSrc.includes('fmtPriceInt(listing.price)') && screenSrc.includes('buyName(kind, secret, entry.id, freshPrice, minDeposit)') && screenSrc.includes("? '+' : ''") && screenSrc.includes('fmtExactDec(freshPrice, 18)'));
+check('deposited display stays exact decimal', screenSrc.includes('fmtExactDec(detail.deposited, 18)'));
 check('cancelStale + updatePrice wired', marketSrc.includes('SEL.marketCancelStale') && marketSrc.includes('SEL.marketUpdatePrice'));
 
 const drawer = readFileSync(new URL('../src/components/Drawer.tsx', import.meta.url), 'utf8');
