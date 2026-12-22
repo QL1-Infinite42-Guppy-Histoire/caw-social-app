@@ -36,28 +36,112 @@ export interface Page<T> {
 }
 
 /* ---------- read-only RPC ---------- */
+/**
+ * Every RPC HTTP request — headers AND body — must finish
+ * inside this window. This layer used to fetch with no
+ * AbortController at all, so one hung endpoint hung the caller
+ * forever (in the marketplace: a permanently spinning row and
+ * pre-write checks that never resolved). 15 s is generous for
+ * these public endpoints and short enough that the user gets
+ * an honest failure instead of a freeze.
+ */
+export const RPC_TIMEOUT_MS = 15000;
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** POST JSON and parse the JSON body inside ONE abort window:
+ *  the timer is cleared only after res.json() settles, so a
+ *  response whose body trickles forever still times out.
+ *  Non-JSON bodies and HTTP errors are invalid responses,
+ *  never values a caller could mistake for chain data. */
+async function rpcHttpJson(
+  url: string,
+  payload: unknown,
+  timeoutMs: number = RPC_TIMEOUT_MS,
+): Promise<unknown> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: ctl.signal,
+    });
+    const j: unknown = await res.json().catch(() => {
+      throw new Error('invalid-rpc-response');
+    });
+    // Real fetch Responses always carry a boolean ok; only an
+    // explicit false is an HTTP failure.
+    if (res.ok === false) throw new Error('rpc-http-' + res.status);
+    return j;
+  } catch (e) {
+    if (ctl.signal.aborted) throw new Error('rpc-timeout');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The result of a single JSON-RPC response object. Anything
+ *  that is not an object carrying a result (or an error) is an
+ *  invalid response and throws — it must never reach a decoder
+ *  that would turn it into 0 / the zero address. A null result
+ *  stays null: it is a real answer for some methods. */
+function rpcResultOf(j: unknown): unknown {
+  if (!isRecord(j)) throw new Error('invalid-rpc-response');
+  if (j.error !== undefined && j.error !== null) {
+    const msg =
+      isRecord(j.error) && typeof j.error.message === 'string'
+        ? j.error.message
+        : 'rpc error';
+    throw new Error(msg);
+  }
+  if (!('result' in j)) throw new Error('invalid-rpc-response');
+  return j.result;
+}
+
+const HEX_DATA_RE = /^0x(?:[0-9a-fA-F]{2})*$/;
+/** True for a well-formed 0x hex byte string ('0x' included). */
+export const isHexData = (v: unknown): v is string =>
+  typeof v === 'string' && HEX_DATA_RE.test(v);
+/** True when the value carries at least one 32-byte ABI word.
+ *  Every view this app reads returns at least one word, so
+ *  '0x' / short / non-hex returndata is an invalid response,
+ *  not a zero value. */
+export const isWordData = (v: unknown): v is string =>
+  isHexData(v) && v.length >= 66;
+
 let rpcSeq = 0;
 /** One JSON-RPC call against an explicit endpoint. */
 export async function rpcAt(
   url: string,
   method: string,
   params: unknown[],
+  timeoutMs: number = RPC_TIMEOUT_MS,
 ): Promise<any> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcSeq, method, params }),
-  });
-  const j = await res.json();
-  if (j.error) throw new Error(j.error.message || 'rpc error');
-  return j.result;
+  const j = await rpcHttpJson(
+    url,
+    { jsonrpc: '2.0', id: ++rpcSeq, method, params },
+    timeoutMs,
+  );
+  return rpcResultOf(j);
 }
 export async function rpc(method: string, params: unknown[]): Promise<any> {
   return rpcAt(RPC, method, params);
 }
 
+/** eth_call whose returndata is at least well-formed hex.
+ *  '0x' (empty) passes here and is rejected by the word-level
+ *  readers below / by callers that need actual data. */
+async function ethCallHex(url: string, to: string, data: string) {
+  const r: unknown = await rpcAt(url, 'eth_call', [{ to, data }, 'latest']);
+  if (!isHexData(r)) throw new Error('invalid-rpc-response');
+  return r;
+}
 export const ethCall = (to: string, data: string): Promise<string> =>
-  rpc('eth_call', [{ to, data }, 'latest']);
+  ethCallHex(RPC, to, data);
 
 /** eth_call against an explicit endpoint (the M1 cross-check
  *  reads through RPC_ALT; see nameOwnerAlt). */
@@ -65,53 +149,107 @@ export const ethCallAt = (
   url: string,
   to: string,
   data: string,
-): Promise<string> => rpcAt(url, 'eth_call', [{ to, data }, 'latest']);
+): Promise<string> => ethCallHex(url, to, data);
+
+/* ---------- JSON-RPC batches ---------- */
+
+type BatchCall = { method: string; params: unknown[] };
+type BatchOutcome =
+  | { kind: 'ok'; slots: any[] }
+  | { kind: 'unsupported' };
 
 /**
- * Many QL1 calls in ONE HTTP request (JSON-RPC batch), the QL1
- * twin of rpc42Batch: the single QL1 endpoint is tried with the
- * batched payload; if it refuses, the calls fall back to
- * sequential rpc() so the work still gets done. A per-call
- * failure yields null in that slot. (v0.5.0: the marked-burn
- * scanner fetches many transaction inputs this way.)
+ * One batched HTTP request. Throws on transport failure
+ * (timeout / HTTP error / non-JSON body). A valid JSON reply
+ * that is not an array means the endpoint refuses batches —
+ * reported as 'unsupported' so the caller may fall back to
+ * sequential calls. Per-slot discipline: an error slot, a
+ * missing slot, a duplicate id, or a result the caller's
+ * validator rejects all stay null ("unknown"), never a
+ * fabricated zero.
  */
-export async function rpcBatch(
-  calls: { method: string; params: unknown[] }[],
-): Promise<any[]> {
-  if (calls.length === 0) return [];
-  try {
-    const payload = calls.map((c, i) => ({
-      jsonrpc: '2.0',
-      id: i + 1,
-      method: c.method,
-      params: c.params,
-    }));
-    const res = await fetch(RPC, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const j = await res.json();
-    if (!Array.isArray(j)) throw new Error('batch not supported');
-    const out: any[] = new Array(calls.length).fill(null);
-    for (const r of j) {
-      if (r && typeof r.id === 'number' && 'result' in r) {
-        out[r.id - 1] = r.result;
-      }
+async function tryRpcBatch(
+  url: string,
+  calls: BatchCall[],
+  slotOk: (v: unknown) => boolean,
+): Promise<BatchOutcome> {
+  const payload = calls.map((c, i) => ({
+    jsonrpc: '2.0',
+    id: i + 1,
+    method: c.method,
+    params: c.params,
+  }));
+  const j = await rpcHttpJson(url, payload);
+  if (!Array.isArray(j) || j.length === 0) return { kind: 'unsupported' };
+  const slots: any[] = new Array(calls.length).fill(null);
+  const seen = new Set<number>();
+  for (const r of j) {
+    if (!isRecord(r)) continue;
+    const id = r.id;
+    if (
+      typeof id !== 'number' ||
+      !Number.isInteger(id) ||
+      id < 1 ||
+      id > calls.length ||
+      seen.has(id)
+    ) {
+      continue;
     }
-    return out;
-  } catch {
-    /* fall through to sequential calls */
+    seen.add(id);
+    if (r.error !== undefined && r.error !== null) continue;
+    if ('result' in r && slotOk(r.result)) slots[id - 1] = r.result;
   }
+  return { kind: 'ok', slots };
+}
+
+/** Sequential fallback for endpoints that refuse batches,
+ *  bounded by an overall deadline so a slow endpoint cannot
+ *  turn one batch into minutes of one-by-one timeouts;
+ *  slots past the deadline stay null. */
+async function sequentialBatch(
+  calls: BatchCall[],
+  one: (c: BatchCall) => Promise<unknown>,
+  slotOk: (v: unknown) => boolean,
+): Promise<any[]> {
+  const deadline = Date.now() + 20000;
   const out: any[] = [];
   for (const c of calls) {
+    if (Date.now() > deadline) {
+      out.push(null);
+      continue;
+    }
     try {
-      out.push(await rpc(c.method, c.params));
+      const v = await one(c);
+      out.push(slotOk(v) ? v : null);
     } catch {
       out.push(null);
     }
   }
   return out;
+}
+
+/**
+ * Many QL1 calls in ONE HTTP request (JSON-RPC batch), the QL1
+ * twin of rpc42Batch. If the endpoint refuses batches, the
+ * calls fall back to sequential rpc() (deadline-bounded). A
+ * transport failure of the batch itself yields null slots
+ * directly — fanning out into N sequential calls against an
+ * endpoint that just timed out would multiply the hang.
+ * A per-call failure yields null in that slot. (v0.5.0: the
+ * marked-burn scanner fetches many transaction inputs this
+ * way.)
+ */
+export async function rpcBatch(calls: BatchCall[]): Promise<any[]> {
+  if (calls.length === 0) return [];
+  const slotOk = (v: unknown) => v !== undefined;
+  let outcome: BatchOutcome;
+  try {
+    outcome = await tryRpcBatch(RPC, calls, slotOk);
+  } catch {
+    return new Array(calls.length).fill(null);
+  }
+  if (outcome.kind === 'ok') return outcome.slots;
+  return sequentialBatch(calls, (c) => rpc(c.method, c.params), slotOk);
 }
 
 /* ---------- 42 Chain reads (v0.4.8) ---------- */
@@ -119,26 +257,21 @@ let rpc42Seq = 0;
 /**
  * JSON-RPC against 42 Chain, through the endpoint table the app
  * already uses for HuntersDEX (HS_CHAINS.infinite — no new
- * endpoint is introduced). Each listed RPC is tried in order;
- * the last error is thrown when all of them fail.
+ * endpoint is introduced). Each listed RPC is tried in order
+ * (each with the same timeout + response validation); the
+ * last error is thrown when all of them fail.
  */
 export async function rpc42(method: string, params: unknown[]): Promise<any> {
   let lastErr: unknown = null;
   for (const url of HS_CHAINS.infinite.rpcs) {
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: ++rpc42Seq,
-          method,
-          params,
-        }),
+      const j = await rpcHttpJson(url, {
+        jsonrpc: '2.0',
+        id: ++rpc42Seq,
+        method,
+        params,
       });
-      const j = await res.json();
-      if (j.error) throw new Error(j.error.message || 'rpc error');
-      return j.result;
+      return rpcResultOf(j);
     } catch (e) {
       lastErr = e;
     }
@@ -146,111 +279,119 @@ export async function rpc42(method: string, params: unknown[]): Promise<any> {
   throw lastErr;
 }
 
-export const ethCall42 = (to: string, data: string): Promise<string> =>
-  rpc42('eth_call', [{ to, data }, 'latest']);
+export const ethCall42 = async (
+  to: string,
+  data: string,
+): Promise<string> => {
+  const r: unknown = await rpc42('eth_call', [{ to, data }, 'latest']);
+  if (!isHexData(r)) throw new Error('invalid-rpc-response');
+  return r;
+};
 
 /**
  * Many 42 Chain calls in ONE HTTP request (JSON-RPC batch,
  * same pattern as ethCallBatch): each endpoint is tried with
- * the batched payload; if none answers with an array, the
- * calls fall back to sequential rpc42 so the work still gets
- * done. A per-call failure yields null in that slot.
+ * the batched payload; if every endpoint refuses batches, the
+ * calls fall back to sequential rpc42 (deadline-bounded). If
+ * every endpoint fails at transport level, slots stay null
+ * rather than fanning out. A per-call failure yields null.
  */
-export async function rpc42Batch(
-  calls: { method: string; params: unknown[] }[],
-): Promise<any[]> {
+export async function rpc42Batch(calls: BatchCall[]): Promise<any[]> {
   if (calls.length === 0) return [];
+  const slotOk = (v: unknown) => v !== undefined;
+  let unsupported = false;
   for (const url of HS_CHAINS.infinite.rpcs) {
     try {
-      const payload = calls.map((c, i) => ({
-        jsonrpc: '2.0',
-        id: i + 1,
-        method: c.method,
-        params: c.params,
-      }));
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const j = await res.json();
-      if (!Array.isArray(j)) throw new Error('batch not supported');
-      const out: any[] = new Array(calls.length).fill(null);
-      for (const r of j) {
-        if (r && typeof r.id === 'number' && 'result' in r) {
-          out[r.id - 1] = r.result;
-        }
-      }
-      return out;
+      const outcome = await tryRpcBatch(url, calls, slotOk);
+      if (outcome.kind === 'ok') return outcome.slots;
+      unsupported = true;
     } catch {
-      /* try the next endpoint */
+      /* transport failure: try the next endpoint */
     }
   }
-  const out: any[] = [];
-  for (const c of calls) {
-    try {
-      out.push(await rpc42(c.method, c.params));
-    } catch {
-      out.push(null);
-    }
-  }
-  return out;
+  if (!unsupported) return new Array(calls.length).fill(null);
+  return sequentialBatch(calls, (c) => rpc42(c.method, c.params), slotOk);
 }
 
 /**
- * Many eth_calls in ONE HTTP request (JSON-RPC batch). Public RPCs
- * accept batches; if this one refuses, fall back to sequential calls
- * so a search/index build still works, just slower.
+ * Many eth_calls in ONE HTTP request (JSON-RPC batch). A slot
+ * is the returndata only when it carries at least one ABI
+ * word; '0x', short, non-hex or error slots stay null so no
+ * caller can decode them into a zero owner/balance. Batch
+ * refusal falls back to sequential calls (deadline-bounded);
+ * batch transport failure yields null slots directly.
  */
 export async function ethCallBatch(
   calls: { to: string; data: string }[],
 ): Promise<(string | null)[]> {
   if (calls.length === 0) return [];
+  const batchCalls: BatchCall[] = calls.map((c) => ({
+    method: 'eth_call',
+    params: [{ to: c.to, data: c.data }, 'latest'],
+  }));
+  let outcome: BatchOutcome;
   try {
-    const payload = calls.map((c, i) => ({
-      jsonrpc: '2.0',
-      id: i + 1,
-      method: 'eth_call',
-      params: [{ to: c.to, data: c.data }, 'latest'],
-    }));
-    const res = await fetch(RPC, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const j = await res.json();
-    if (!Array.isArray(j)) throw new Error('batch not supported');
-    const out: (string | null)[] = new Array(calls.length).fill(null);
-    for (const r of j) {
-      if (r && typeof r.id === 'number' && r.result) {
-        out[r.id - 1] = r.result;
-      }
-    }
-    return out;
+    outcome = await tryRpcBatch(RPC, batchCalls, isWordData);
   } catch {
-    const out: (string | null)[] = [];
-    for (const c of calls) {
-      try {
-        out.push(await ethCall(c.to, c.data));
-      } catch {
-        out.push(null);
-      }
-    }
-    return out;
+    return new Array(calls.length).fill(null);
   }
+  if (outcome.kind === 'ok') return outcome.slots;
+  return sequentialBatch(
+    batchCalls,
+    (c) => {
+      const p = c.params[0] as { to: string; data: string };
+      return ethCall(p.to, p.data);
+    },
+    isWordData,
+  );
 }
-export const readUint = async (to: string, data: string): Promise<bigint> =>
-  decUintRet(await ethCall(to, data));
-export const readAddr = async (to: string, data: string): Promise<string> =>
-  decAddrRet(await ethCall(to, data));
+
+/** Word-level readers: invalid/short returndata THROWS (so
+ *  null-on-failure callers get their honest null) instead of
+ *  decoding into 0n / the zero address. */
+export const readUint = async (to: string, data: string): Promise<bigint> => {
+  const h = await ethCall(to, data);
+  if (!isWordData(h)) throw new Error('invalid-rpc-response');
+  return decUintRet(h);
+};
+export const readAddr = async (to: string, data: string): Promise<string> => {
+  const h = await ethCall(to, data);
+  if (!isWordData(h)) throw new Error('invalid-rpc-response');
+  return decAddrRet(h);
+};
 /** readAddr against an explicit endpoint (cross-checks). */
 export const readAddrAt = async (
   url: string,
   to: string,
   data: string,
-): Promise<string> => decAddrRet(await ethCallAt(url, to, data));
-export const readStr = async (to: string, data: string): Promise<string> =>
-  decStringRet(await ethCall(to, data));
+): Promise<string> => {
+  const h = await ethCallAt(url, to, data);
+  if (!isWordData(h)) throw new Error('invalid-rpc-response');
+  return decAddrRet(h);
+};
+export const readStr = async (to: string, data: string): Promise<string> => {
+  const h = await ethCall(to, data);
+  if (!isWordData(h)) throw new Error('invalid-rpc-response');
+  // Validate the ABI string layout (offset, then length, then
+  // bytes) against the actual payload before decoding, so a
+  // malformed reply throws instead of decoding into garbage.
+  const hex = strip(h);
+  const wordAt = (byteOff: bigint): bigint | null => {
+    if (byteOff < 0n || byteOff + 32n > BigInt(hex.length / 2)) return null;
+    const o = Number(byteOff) * 2;
+    return BigInt('0x' + hex.slice(o, o + 64));
+  };
+  const off = wordAt(0n);
+  const len = off === null ? null : wordAt(off);
+  if (
+    off === null ||
+    len === null ||
+    off + 32n + len > BigInt(hex.length / 2)
+  ) {
+    throw new Error('invalid-rpc-response');
+  }
+  return decStringRet(h);
+};
 
 /** Retry a read a few times (public RPCs can hiccup). */
 export async function withRetry<T>(
@@ -384,7 +525,12 @@ async function enumerateOwnedTokens(
   opts?: { nameOf?: (id: bigint) => string | undefined },
 ): Promise<NameToken[]> {
   const count = Number(await nameCountOf(owner));
-  const limit = Math.min(count, 1000);
+  // No enumeration cap (H12): a wallet can hold well over a
+  // thousand names (the user's holds 1,458), and truncating at
+  // 1,000 silently hid the rest. Every wave below already runs
+  // in fixed-size batches, so the full count only means more
+  // batches, never a bigger single request.
+  const limit = count;
   if (limit === 0) return [];
 
   // Wave 1 — every enumeration index, batched: one HTTP request
@@ -474,24 +620,36 @@ async function enumerateOwnedTokens(
   // resolveName here — its fallback consults tokensOf, which is
   // this very enumeration.)
   const named: NameToken[] = new Array(proven.length);
-  for (let base = 0; base < proven.length; base += 8) {
-    const slice = proven.slice(base, base + 8);
-    const resolved = await Promise.all(
-      slice.map(async (t): Promise<NameToken> => {
-        let username = opts?.nameOf?.(t.id) || '';
-        if (!username) {
-          try {
-            username = (await readCardName(t.id)) || '';
-          } catch {
-            username = '';
-          }
+  // Directory hits are synchronous and free, so fill them all in
+  // one pass with ONE progress paint (H12): at 1,458 names the
+  // old chunk-of-8 walk repainted the full list ~180 times even
+  // when every name was already on the device. Only the misses
+  // below pay for card reads, chunked as before.
+  const misses: number[] = [];
+  proven.forEach((t, i) => {
+    const username = opts?.nameOf?.(t.id) || '';
+    if (username) named[i] = { ...t, username };
+    else misses.push(i);
+  });
+  if (misses.length < proven.length) {
+    notifyOwned(
+      owner,
+      proven.map((t, i) => named[i] ?? t),
+    );
+  }
+  for (let base = 0; base < misses.length; base += 8) {
+    const slice = misses.slice(base, base + 8);
+    await Promise.all(
+      slice.map(async (i): Promise<void> => {
+        let username = '';
+        try {
+          username = (await readCardName(proven[i].id)) || '';
+        } catch {
+          username = '';
         }
-        return { ...t, username };
+        named[i] = { ...proven[i], username };
       }),
     );
-    resolved.forEach((t, j) => {
-      named[base + j] = t;
-    });
     // Progress = the FULL proven list with the names resolved so
     // far filled in (never a shrinking prefix subset, which the
     // painter would have to discard as "less complete").

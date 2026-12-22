@@ -382,22 +382,34 @@ export default function SettingsScreen() {
   };
 
   const doDeleteOne = async () => {
-    if (!deleteOne) return;
+    const target = deleteOne;
+    if (!target || deletingOne) return;
+    // Audit H4: deleting a wallet is irreversible, so it
+    // needs a FRESH authentication — an unlocked phone alone
+    // must not be able to erase a wallet. The confirm sheet
+    // closes first so the auth prompt (password sheet /
+    // biometric) is never buried under it; on refusal or
+    // failure nothing is deleted and the wallet stays listed.
+    setDeleteOne(null);
     setDeletingOne(true);
     try {
+      if (!(await app.requireAuth())) return;
       const wasLast = app.wallets.length <= 1;
-      await deleteWalletByAddress(deleteOne.address);
+      await deleteWalletByAddress(target.address);
       if (wasLast) {
         // Removing the final wallet also clears the unlock setup,
-        // exactly like the full reset below.
+        // exactly like the full reset below. The requireAuth
+        // above covers both steps.
         await deleteWallet();
         app.onWalletDeleted();
       } else {
         await app.refreshWalletState();
       }
+    } catch {
+      /* deletion refused/failed (e.g. unreadable registry):
+       * the wallet is still there — never report it gone. */
     } finally {
       setDeletingOne(false);
-      setDeleteOne(null);
     }
   };
 
@@ -419,13 +431,20 @@ export default function SettingsScreen() {
   };
 
   const doDelete = async () => {
+    if (deleting) return;
+    // Audit H4: same fresh-authentication gate as the
+    // single-wallet delete above; sheet closes first so the
+    // auth prompt is on top. Refusal deletes nothing.
+    setConfirmDelete(false);
     setDeleting(true);
     try {
+      if (!(await app.requireAuth())) return;
       await deleteWallet();
       app.onWalletDeleted();
+    } catch {
+      /* deletion refused/failed: wallets remain, as listed. */
     } finally {
       setDeleting(false);
-      setConfirmDelete(false);
     }
   };
 

@@ -21,6 +21,7 @@ import {
   AppLogo,
   Avatar,
   BellIcon,
+  ErrorBoundary,
   HomeIcon,
   PasswordPrompt,
   S,
@@ -258,7 +259,14 @@ function Main() {
   return (
     <SafeAreaView style={S.screen} edges={['top', 'bottom']}>
       <Header onAvatarPress={() => setDrawerOpen(true)} />
+      {/* H10: a render crash in a tab screen shows the boundary
+          fallback in the content area only — header, tab bar,
+          and the other tabs keep working, and switching tab or
+          section (resetKey) clears the error by itself. */}
       <View style={{ flex: 1 }}>
+        <ErrorBoundary
+          resetKey={`${tab}:${hubSection}:${acting?.id.toString() ?? ''}`}
+        >
         {tab === 'home' && <TimelineScreen />}
         {tab === 'search' && <SearchScreen />}
         {tab === 'profile' && hubSection !== 'main' && <MeScreen />}
@@ -280,6 +288,7 @@ function Main() {
               </Pressable>
             </View>
           ))}
+        </ErrorBoundary>
       </View>
       {tab === 'home' && !profileName && (
         <Pressable
@@ -326,38 +335,58 @@ function Main() {
         animationType="slide"
         onRequestClose={() => setInboxOpen(false)}
       >
-        <InboxScreen onClose={() => setInboxOpen(false)} />
+        <ErrorBoundary
+          resetKey={inboxOpen ? 'inbox-open' : 'inbox-closed'}
+          onClose={() => setInboxOpen(false)}
+        >
+          <InboxScreen onClose={() => setInboxOpen(false)} />
+        </ErrorBoundary>
       </Modal>
       <Modal
         visible={!!profileName}
         animationType="slide"
         onRequestClose={closeProfile}
       >
-        {profileName ? (
-          <ProfileScreen username={profileName} onBack={closeProfile} />
-        ) : null}
+        <ErrorBoundary resetKey={profileName ?? ''} onClose={closeProfile}>
+          {profileName ? (
+            <ProfileScreen username={profileName} onBack={closeProfile} />
+          ) : null}
+        </ErrorBoundary>
       </Modal>
       <Modal
         visible={!!postDetail}
         animationType="slide"
         onRequestClose={closePost}
       >
-        {postDetail ? (
-          <PostDetailScreen post={postDetail} onBack={closePost} />
-        ) : null}
+        <ErrorBoundary resetKey={postDetail?.cawId ?? ''} onClose={closePost}>
+          {postDetail ? (
+            <PostDetailScreen post={postDetail} onBack={closePost} />
+          ) : null}
+        </ErrorBoundary>
       </Modal>
       <Modal
         visible={composeOpen}
         animationType="slide"
         onRequestClose={closeCompose}
       >
-        <ComposeScreen onClose={closeCompose} />
+        <ErrorBoundary
+          resetKey={composeOpen ? 'compose-open' : 'compose-closed'}
+          onClose={closeCompose}
+        >
+          <ComposeScreen onClose={closeCompose} />
+        </ErrorBoundary>
       </Modal>
-      <Drawer
-        open={drawerOpen}
+      <ErrorBoundary
+        resetKey={drawerOpen ? 'drawer-open' : 'drawer-closed'}
         onClose={() => setDrawerOpen(false)}
-        onOpenInbox={() => setInboxOpen(true)}
-      />
+        overlay
+      >
+        <Drawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          onOpenInbox={() => setInboxOpen(true)}
+        />
+      </ErrorBoundary>
     </SafeAreaView>
   );
 }
@@ -398,9 +427,11 @@ function Shell() {
 export default function App() {
   return (
     <SafeAreaProvider>
-      <AppProvider>
-        <Shell />
-      </AppProvider>
+      <ErrorBoundary>
+        <AppProvider>
+          <Shell />
+        </AppProvider>
+      </ErrorBoundary>
     </SafeAreaProvider>
   );
 }

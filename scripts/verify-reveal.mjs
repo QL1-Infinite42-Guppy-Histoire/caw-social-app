@@ -120,5 +120,78 @@ const R = require(BUILD + '/reveal.js');
     copied.length + ' locales');
 }
 
+/* ---- H1: biometric proof gates verifier creation + display ---- */
+{
+  const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+  const scr = readFileSync(root + '/src/screens/RevealSecretScreen.tsx', 'utf8');
+  const setup = scr.slice(scr.indexOf('const submitSetup'));
+  check('H1: setup re-checks for an existing verifier before creating one',
+    setup.indexOf('hasPasswordVerifier()') > -1 &&
+      setup.indexOf('hasPasswordVerifier()') < setup.indexOf('setPasswordVerifier(pw)'));
+  check('H1: authenticate() runs BEFORE setPasswordVerifier in setup',
+    setup.indexOf('authenticate(') > -1 &&
+      setup.indexOf('authenticate(') < setup.indexOf('setPasswordVerifier(pw)'));
+  const unlock = scr.slice(
+    scr.indexOf('const unlockAndReveal'),
+    scr.indexOf('const submitPassword'),
+  );
+  check('H1: reveal gate order is password -> authenticate() -> load secret',
+    unlock.indexOf('verifyPasswordThrottled(password)') > -1 &&
+      unlock.indexOf('verifyPasswordThrottled(password)') < unlock.indexOf('authenticate(') &&
+      unlock.indexOf('authenticate(') < unlock.indexOf('loadWalletSecret(wallet.address)'));
+  check('H1: biometric step applies to biometric-method users',
+    unlock.includes("getUnlockMethod()) !== 'biometric'"));
+  check('H1: backgrounding hides a shown secret',
+    scr.includes("next === 'background'") && scr.includes('setRevealed(false)'));
+  // Gate composition: password ok + biometric refused => no load.
+  let loads = 0;
+  const denied = await R.gatedReveal(
+    async () => {
+      if (!(await (async () => true)())) return false; // password ok
+      return false; // biometric refused
+    },
+    async () => { loads++; return { secret: 'dummy' }; },
+  );
+  check('H1: biometric refusal after correct password loads nothing',
+    denied === null && loads === 0);
+}
+
+/* ---- H2: a secret is only returned for its own address ---- */
+{
+  const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+  const ws = readFileSync(root + '/src/lib/walletStore.ts', 'utf8');
+  check('H2: derived address is proven from the secret itself',
+    ws.includes('HDNodeWallet.fromPhrase(phrase).address') &&
+      ws.includes('new Wallet(pk).address') &&
+      ws.includes('function secretMatchesAddress'));
+  const load = ws.slice(
+    ws.indexOf('export async function loadWalletSecret'),
+    ws.indexOf('/** Remove one wallet'),
+  );
+  check('H2: per-address record must derive the requested address',
+    load.includes('secretMatchesAddress(slot.record, target)'));
+  check('H2: corrupt per-address record returns null, no fallback substitution',
+    load.includes("if (slot.status === 'error') return null"));
+  check('H2: legacy fallback only when slot missing AND legacy derives target',
+    load.indexOf("slot.status === 'error'") < load.indexOf('readSecretSlot(SECRET_KEY)') &&
+      load.includes('secretMatchesAddress(legacy.record, target)'));
+  check('H2: saveWallet refuses a secret filed under the wrong address',
+    ws.includes("throw new Error('wallet-secret-mismatch')"));
+}
+
+/* ---- H4: wallet deletion requires fresh authentication ---- */
+{
+  const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+  const st = readFileSync(root + '/src/screens/SettingsScreen.tsx', 'utf8');
+  const delOne = st.slice(st.indexOf('const doDeleteOne'), st.indexOf('const doSwitch'));
+  check('H4: single-wallet delete authenticates before deleting',
+    delOne.indexOf('app.requireAuth()') > -1 &&
+      delOne.indexOf('app.requireAuth()') < delOne.indexOf('deleteWalletByAddress'));
+  const delAll = st.slice(st.indexOf('const doDelete ='), st.indexOf('return (', st.indexOf('const doDelete =')));
+  check('H4: delete-all authenticates before deleting',
+    delAll.indexOf('app.requireAuth()') > -1 &&
+      delAll.indexOf('app.requireAuth()') < delAll.indexOf('deleteWallet()'));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

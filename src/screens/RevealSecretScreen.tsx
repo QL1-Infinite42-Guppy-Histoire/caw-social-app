@@ -9,6 +9,12 @@
  * verifier) — biometrics alone never reveals. Biometric-only
  * users have no password verifier: they set one in-flow first
  * (setPasswordVerifier) and that password becomes the gate.
+ * Creating that verifier is itself gated by authenticate()
+ * (audit H1): without it, anyone holding the unlocked phone
+ * could set their own password and walk straight to the
+ * secret. Biometric-method users also authenticate() again
+ * before the secret is loaded on later reveals, so a reveal
+ * password set by someone else is never sufficient alone.
  * Secrets are loaded through gatedReveal (lib/reveal.ts) only
  * after the password checks out, live in this screen's state
  * only, and are wiped on close and auto-hidden after 60 s. A
@@ -18,6 +24,7 @@
 import * as Clipboard from 'expo-clipboard';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   Pressable,
   ScrollView,
   Text,
@@ -43,6 +50,8 @@ import {
 } from '../lib/reveal';
 import { normalizePhrase, privateKeyOf } from '../lib/wallet';
 import {
+  authenticate,
+  getUnlockMethod,
   hasPasswordVerifier,
   loadWalletSecret,
   setPasswordVerifier,
@@ -107,6 +116,18 @@ export default function RevealSecretScreen({ onClose }: { onClose: () => void })
     };
   }, [revealed]);
 
+  /* Backgrounding hides a shown secret immediately (audit
+   * H1): whoever picks the phone up next — even inside the
+   * auto-lock grace period — sees the mosaic, not the secret.
+   * Only 'background' counts, so system prompts (the
+   * biometric sheet's transient states) never hide it. */
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'background') setRevealed(false);
+    });
+    return () => sub.remove();
+  }, []);
+
   const chooseWallet = (w: WalletPublicInfo) => {
     setWallet(w);
     setErr('');
@@ -130,9 +151,17 @@ export default function RevealSecretScreen({ onClose }: { onClose: () => void })
   };
 
   /** Password step entry: verifier exists -> enter it; biometric-
-   *  only users (no verifier) -> set one first. */
+   *  only users (no verifier) -> set one first. A failed verifier
+   *  READ is not "no verifier" (audit H1): stay put with an
+   *  error instead of offering to create (overwrite) one. */
   const goPassword = async () => {
-    const has = await hasPasswordVerifier().catch(() => false);
+    let has: boolean;
+    try {
+      has = await hasPasswordVerifier();
+    } catch {
+      setErr(tr('reveal.wrong'));
+      return;
+    }
     setPw('');
     setPw2('');
     setErr('');
@@ -150,21 +179,40 @@ export default function RevealSecretScreen({ onClose }: { onClose: () => void })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quiz.phase, step]);
 
-  /** Load the secret through the gate, then show the reveal step. */
-  const unlockAndReveal = async (password: string) => {
+  /** Load the secret through the gate, then show the reveal step.
+   *  `bioAlreadyProved` is set only by the setup path, which
+   *  authenticated moments earlier to create the verifier. */
+  const unlockAndReveal = async (
+    password: string,
+    bioAlreadyProved = false,
+  ) => {
     if (!wallet) return;
     setBusy(true);
     setErr('');
+    let bioRefused = false;
     try {
       const loaded = await gatedReveal(
-        // Throttled like the unlock prompt (audit M3): this
-        // gate guards the raw secret, so it gets the same
-        // progressive delay on repeated failures.
-        () => verifyPasswordThrottled(password),
+        async () => {
+          // Throttled like the unlock prompt (audit M3): this
+          // gate guards the raw secret, so it gets the same
+          // progressive delay on repeated failures.
+          if (!(await verifyPasswordThrottled(password))) return false;
+          // Audit H1: biometric-method users must ALSO pass
+          // authenticate() before the secret is even loaded —
+          // the reveal password alone (which a previous holder
+          // of the unlocked phone could have set) never opens
+          // the secret. Password-method users already proved
+          // their credential above.
+          if (bioAlreadyProved) return true;
+          if ((await getUnlockMethod()) !== 'biometric') return true;
+          const ok = await authenticate(tr('auth.signReason'));
+          bioRefused = !ok;
+          return ok;
+        },
         () => loadWalletSecret(wallet.address),
       );
       if (!loaded) {
-        setErr(tr('reveal.wrongPw'));
+        setErr(tr(bioRefused ? 'reveal.wrong' : 'reveal.wrongPw'));
         return;
       }
       const text =
@@ -198,13 +246,42 @@ export default function RevealSecretScreen({ onClose }: { onClose: () => void })
     }
     setBusy(true);
     try {
+      // Audit H1: creating the reveal password requires a
+      // fresh authenticate() FIRST — this is the moment an
+      // unlocked-phone holder would otherwise mint their own
+      // gate key. Checked just-in-time (not when the setup
+      // form was shown), so leaving the form open grants
+      // nothing. A verifier that appeared since the form was
+      // shown is never overwritten: fall back to entering it.
+      let has: boolean;
+      try {
+        has = await hasPasswordVerifier();
+      } catch {
+        setErr(tr('reveal.wrong'));
+        return;
+      }
+      if (has) {
+        setPw('');
+        setPw2('');
+        setErr(tr('reveal.wrongPw'));
+        setStep('password');
+        return;
+      }
+      if (!(await authenticate(tr('auth.signReason')))) {
+        setErr(tr('reveal.wrong'));
+        return;
+      }
       await setPasswordVerifier(pw);
+    } catch {
+      setErr(tr('reveal.wrong'));
+      return;
     } finally {
       setBusy(false);
     }
     // The just-set password is now the gate — verify through the
-    // same path as everyone else.
-    await unlockAndReveal(pw);
+    // same path as everyone else (the authenticate() above is
+    // this session's biometric proof).
+    await unlockAndReveal(pw, true);
   };
 
   const doCopy = async () => {
@@ -264,6 +341,9 @@ export default function RevealSecretScreen({ onClose }: { onClose: () => void })
       </View>
 
       <ScrollView style={S.screen} contentContainerStyle={[S.scrollPad, { paddingBottom: 32 + insets.bottom }]}>
+        {err && step !== 'password' && step !== 'setup' ? (
+          <Text style={[S.err, { marginBottom: 10 }]}>{err}</Text>
+        ) : null}
         {step === 'pick' ? (
           <>
             <Text style={S.h2}>{tr('reveal.pickWallet')}</Text>

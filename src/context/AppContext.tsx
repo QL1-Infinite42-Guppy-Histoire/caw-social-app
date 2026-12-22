@@ -57,9 +57,9 @@ import { refreshModeration } from '../lib/moderation';
 import {
   AUTO_LOCK_MS,
   autoLockDue,
+  autoLockForeground,
   autoLockInitial,
   autoLockOnBackground,
-  autoLockOnForeground,
   type AutoLockState,
 } from '../lib/autoLock';
 import {
@@ -93,7 +93,14 @@ export interface WalletSecretLoaded {
 }
 
 interface PwPromptState {
+  /** Monotonic id: answers and cleanup act only on the exact
+   *  prompt they belong to (audit H11). */
+  id: number;
   resolve: (ok: boolean) => void;
+  /** Shared by every concurrent caller (see askPassword). */
+  promise: Promise<boolean>;
+  /** True while this prompt's answer is being verified. */
+  answering: boolean;
 }
 
 export interface AppContextValue {
@@ -255,10 +262,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [composeOpen, setComposeOpen] = useState(false);
   const [pwPrompt, setPwPrompt] = useState<PwPromptState | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
-  /** Synchronous twin of pwBusy: answerPwPrompt must refuse a
-   *  second answer while a verify is in flight, and state
-   *  alone cannot say so inside the same tick. */
-  const pwBusyRef = useRef(false);
+  /** Synchronous source of truth for the pending password
+   *  prompt (audit H11). React state alone races: a second
+   *  askPassword used to overwrite the first prompt without
+   *  resolving it, and an answer during a verify was dropped
+   *  while its prompt was cleared — either way a caller hung
+   *  forever. Every settle/cleanup below identity-checks
+   *  against this ref, so no prompt can be lost or cleared
+   *  by a different prompt's completion. */
+  const pwPromptRef = useRef<PwPromptState | null>(null);
+  const pwPromptSeq = useRef(0);
+  /** Serializes password verifies so concurrent answers can
+   *  never interleave the persisted throttle state. */
+  const pwVerifyChain = useRef<Promise<unknown>>(Promise.resolve());
+  /** In-flight runAuth, shared by concurrent callers so two
+   *  simultaneous actions raise ONE auth prompt, not two. */
+  const authInFlight = useRef<Promise<boolean> | null>(null);
   const [, setStoreTick] = useState(0);
   const secretRef = useRef<WalletSecretLoaded | null>(null);
   const addressRef = useRef<string | null>(null);
@@ -508,19 +527,53 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return true;
   }, []);
 
+  /** Settle a prompt exactly once, clearing the visible sheet
+   *  only when it is still THIS prompt on screen. A prompt
+   *  created after this one (e.g. a fresh unlock after a lock
+   *  settled this one) is never cleared by this completion. */
+  const settlePwPrompt = useCallback(
+    (prompt: PwPromptState, ok: boolean) => {
+      if (pwPromptRef.current === prompt) {
+        pwPromptRef.current = null;
+        setPwPrompt(null);
+        setPwBusy(false);
+      }
+      prompt.resolve(ok);
+    },
+    [],
+  );
+
   const askPassword = useCallback((): Promise<boolean> => {
-    return new Promise<boolean>((resolve) => {
-      setPwPrompt({ resolve });
+    // Audit H11: concurrent callers SHARE the pending prompt
+    // instead of overwriting it. The old code replaced the
+    // prompt state, orphaning the first caller's promise —
+    // that action hung forever with no sheet to answer.
+    const existing = pwPromptRef.current;
+    if (existing) return existing.promise;
+    let resolveFn: (ok: boolean) => void = () => {};
+    const promise = new Promise<boolean>((resolve) => {
+      resolveFn = resolve;
     });
+    const prompt: PwPromptState = {
+      id: ++pwPromptSeq.current,
+      resolve: resolveFn,
+      promise,
+      answering: false,
+    };
+    pwPromptRef.current = prompt;
+    setPwPrompt(prompt);
+    return promise;
   }, []);
 
   const answerPwPrompt = useCallback(
     async (password: string | null) => {
-      const prompt = pwPrompt;
-      if (!prompt || pwBusyRef.current) return;
+      const prompt = pwPromptRef.current;
+      // No prompt, or this prompt is already being verified:
+      // a duplicate answer is ignored, but the ORIGINAL
+      // answer still settles every waiter — nothing hangs.
+      if (!prompt || prompt.answering) return;
       if (password === null) {
-        setPwPrompt(null);
-        prompt.resolve(false);
+        settlePwPrompt(prompt, false);
         return;
       }
       // v0.5.1 (F1): the prompt now STAYS mounted while the
@@ -529,27 +582,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // ~0.5–2 s on device read as a frozen screen. Only the
       // presentation of the wait changed — the verification
       // itself (and its outcome) is exactly as before.
-      pwBusyRef.current = true;
+      prompt.answering = true;
       setPwBusy(true);
+      // Throttled verify (v0.5.0-fix, audit M3): consecutive
+      // failures impose a progressive, persisted delay, so
+      // the prompt cannot be used to guess at speed. Verifies
+      // are serialized through a chain (audit H11) so a
+      // verify abandoned by lock() cannot interleave its
+      // throttle write with the next prompt's.
+      const run = pwVerifyChain.current.then(() =>
+        verifyPasswordThrottled(password),
+      );
+      pwVerifyChain.current = run.catch(() => false);
+      let ok = false;
       try {
-        // Throttled verify (v0.5.0-fix, audit M3): consecutive
-        // failures impose a progressive, persisted delay, so
-        // the prompt cannot be used to guess at speed.
-        prompt.resolve(await verifyPasswordThrottled(password));
+        ok = await run;
+      } catch {
+        ok = false;
       } finally {
-        pwBusyRef.current = false;
-        setPwBusy(false);
-        setPwPrompt(null);
+        // Dismiss after settle, only if still on screen (H11).
+        if (pwPromptRef.current === prompt) {
+          pwPromptRef.current = null;
+          setPwPrompt(null);
+          setPwBusy(false);
+        }
+        prompt.resolve(ok);
       }
     },
-    [pwPrompt],
+    [settlePwPrompt],
   );
 
-  const runAuth = useCallback(async (): Promise<boolean> => {
-    const method = await getUnlockMethod();
-    setUnlockMethod(method);
-    if (method === 'password') return askPassword();
-    return authenticate(tr('auth.reason'));
+  const runAuth = useCallback((): Promise<boolean> => {
+    // Concurrent auth requests share one prompt (audit H11):
+    // a double-tap, or unlock racing a requireAuth, must not
+    // stack two biometric/password sheets or orphan either
+    // caller. The shared result is the fresh authentication
+    // both callers asked for at the same moment.
+    if (authInFlight.current) return authInFlight.current;
+    const run = (async (): Promise<boolean> => {
+      const method = await getUnlockMethod();
+      setUnlockMethod(method);
+      if (method === 'password') return askPassword();
+      return authenticate(tr('auth.reason'));
+    })();
+    authInFlight.current = run;
+    const clear = () => {
+      if (authInFlight.current === run) authInFlight.current = null;
+    };
+    run.then(clear, clear);
+    return run;
   }, [askPassword]);
 
   const unlock = useCallback(async (): Promise<boolean> => {
@@ -571,15 +652,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const lock = useCallback(() => {
     secretRef.current = null;
     setLocked(true);
-  }, []);
+    // A password prompt left pending across a lock must not
+    // complete afterwards and let its caller proceed as if
+    // authenticated (audit H11): settle it as refused. If
+    // its verify is still running, the later settle is an
+    // identity-checked no-op.
+    const prompt = pwPromptRef.current;
+    if (prompt) settlePwPrompt(prompt, false);
+  }, [settlePwPrompt]);
 
-  /* Auto-lock (v0.5.0-fix, audit M4): backgrounding the app
-   * starts a 60-second clock (lib/autoLock.ts); if the app
-   * is still in the background when it runs out, lock —
-   * clearing the in-memory secret exactly as the manual
-   * lock above does. Foregrounding inside the grace period
-   * cancels the clock and the session continues. Only a
-   * real 'background' transition starts it, so the
+  /* Auto-lock (v0.5.0-fix, audit M4; foreground check audit
+   * H1): backgrounding the app starts a 60-second clock
+   * (lib/autoLock.ts); if the app is still in the background
+   * when it runs out, lock — clearing the in-memory secret
+   * exactly as the manual lock above does. Foregrounding
+   * inside the grace period cancels the clock and the
+   * session continues; foregrounding AFTER it locks on the
+   * spot, because the background timer may have been
+   * suspended by the OS and never fired. Only a real
+   * 'background' transition starts the clock, so the
    * biometric prompt's own transient states never count. */
   const autoLockRef = useRef<AutoLockState>(autoLockInitial);
   const autoLockTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -595,11 +686,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (autoLockDue(autoLockRef.current, Date.now())) lock();
         }, AUTO_LOCK_MS);
       } else if (next === 'active') {
-        autoLockRef.current = autoLockOnForeground(autoLockRef.current);
+        // Decide from elapsed background time BEFORE clearing
+        // the clock (audit H1) — the timer above is only a
+        // best-effort early lock while JS still runs.
+        const decision = autoLockForeground(
+          autoLockRef.current,
+          Date.now(),
+        );
+        autoLockRef.current = decision.state;
         if (autoLockTimer.current) {
           clearTimeout(autoLockTimer.current);
           autoLockTimer.current = null;
         }
+        if (decision.lock) lock();
       }
     });
     return () => {
@@ -720,6 +819,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const onWalletDeleted = useCallback(() => {
     secretRef.current = null;
     addressRef.current = null;
+    // No auth prompt may outlive the wallet it was for (H11).
+    const prompt = pwPromptRef.current;
+    if (prompt) settlePwPrompt(prompt, false);
     myActionStore.reset();
     bookmarkStore.reset();
     setHasWallet(false);
@@ -741,7 +843,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPostDetail(null);
     setComposeOpen(false);
     setComposeTarget(null);
-  }, []);
+  }, [settlePwPrompt]);
 
   const openHub = useCallback((section: HubSection) => {
     setHubSection(section);

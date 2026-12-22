@@ -147,22 +147,33 @@ export default function NameMarketScreen({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [listTarget, setListTarget] = useState<NameEntry | null>(null);
   const [priceText, setPriceText] = useState('');
-  const [listMode, setListMode] = useState<'list' | 'update'>('list');
+  const [listMode, setListMode] = useState<'list' | 'update' | 'revive'>(
+    'list',
+  );
   const [sheetDeposited, setSheetDeposited] = useState<bigint | null>(
     null,
   );
   const detailsWanted = useRef<Set<string>>(new Set());
+  // Synchronous single-transaction guard: busyId state alone
+  // updates too late to stop a fast second tap on another row.
+  const txInFlight = useRef(false);
 
   const myIds = useMemo(
     () => new Set(app.myTokens.map((t) => t.id.toString())),
     [app.myTokens],
   );
 
-  const reloadListings = useCallback(async () => {
+  /** Reload listings; resolves false when the read failed
+   *  (last known listings stay on screen). Callers that just
+   *  sent a transaction use this to tell "sent, but the list
+   *  is stale" apart from a plain success. */
+  const reloadListings = useCallback(async (): Promise<boolean> => {
     try {
       setListings(await fetchListings());
+      return true;
     } catch {
       /* keep the last known listings; actions re-read fresh */
+      return false;
     }
   }, []);
 
@@ -210,6 +221,14 @@ export default function NameMarketScreen({
     fetchNameDetails(missing)
       .then((got) => {
         if (!live) return;
+        // Unknown owner/deposit (failed or malformed read) is
+        // not a final answer: allow a later retry instead of
+        // pinning the row to "unknown" for the whole session.
+        got.forEach((v, k) => {
+          if (v.owner === null || v.deposited === null) {
+            detailsWanted.current.delete(k);
+          }
+        });
         setDetails((prev) => {
           const next = new Map(prev);
           got.forEach((v, k) => next.set(k, v));
@@ -230,6 +249,14 @@ export default function NameMarketScreen({
     fn: (kind: 'mnemonic' | 'privateKey', secret: string) => Promise<string>,
     doneNote?: string,
   ) => {
+    // One marketplace transaction at a time, across all rows
+    // (the library mutex enforces the same rule; this guard
+    // gives the user a message instead of a silent reject).
+    if (txInFlight.current) {
+      setStatus(tr('market.busy'));
+      return;
+    }
+    txInFlight.current = true;
     setBusyId(entry.id.toString());
     setStatus(tr('market.working'));
     try {
@@ -241,30 +268,69 @@ export default function NameMarketScreen({
       const sec = app.getSecret();
       if (!sec) throw new Error('no secret');
       await fn(sec.kind, sec.secret);
-      setStatus(doneNote ?? tr('market.done'));
+      // The transaction CONFIRMED. Refreshing the screen is a
+      // separate step: its failure must never re-label a
+      // success as a failure (the old code threw refresh
+      // errors into the same catch as send errors).
       detailsWanted.current.delete(entry.id.toString());
       setDetails((prev) => {
         const next = new Map(prev);
         next.delete(entry.id.toString());
         return next;
       });
-      await reloadListings();
-      // Refresh owned names + selected (acting) name after
-      // buy/sell: a sold acting name falls back to another
-      // owned name; a purchased name does NOT auto-become
-      // active when a saved acting name still exists.
-      await app.refreshMyTokens();
-      await app.refreshBalances();
-    } catch (e) {
+      let refreshed = await reloadListings();
+      try {
+        // Refresh owned names + selected (acting) name after
+        // buy/sell: a sold acting name falls back to another
+        // owned name; a purchased name does NOT auto-become
+        // active when a saved acting name still exists.
+        await app.refreshMyTokens();
+        await app.refreshBalances();
+      } catch {
+        refreshed = false;
+      }
       setStatus(
-        e instanceof Error && e.message === 'listing-changed'
-          ? tr('market.changed')
-          : e instanceof Error && e.message === 'insufficient-qcaw'
-            ? tr('market.insufficient')
-            : tr('market.failed'),
+        refreshed
+          ? (doneNote ?? tr('market.done'))
+          : tr('market.doneRefreshFail'),
+      );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '';
+      const name = e instanceof Error ? e.name : '';
+      const code = (e as { code?: string } | null)?.code ?? '';
+      setStatus(
+        // Broadcast but unconfirmed: it may have succeeded.
+        // Never the plain failure text, never "try again". A
+        // provider timeout/network error mid-send is the same
+        // shape — the request may have landed — unlike our
+        // own 'rpc-timeout' from pre-send reads, where nothing
+        // was sent yet.
+        msg === 'tx-unconfirmed' ||
+          name === 'TxUnconfirmedError' ||
+          code === 'TIMEOUT' ||
+          code === 'NETWORK_ERROR'
+          ? tr('hs.unconfirmed')
+          : msg === 'market-busy'
+            ? tr('market.busy')
+            : msg === 'rpc-unreadable' ||
+                msg === 'invalid-rpc-response' ||
+                msg === 'rpc-timeout'
+              ? tr('market.unreadable')
+              : msg === 'listing-changed' ||
+                  msg === 'already-listed' ||
+                  msg === 'not-owner' ||
+                  msg === 'not-seller' ||
+                  msg === 'own-listing'
+                ? tr('market.changed')
+                : msg === 'insufficient-qcaw'
+                  ? tr('market.insufficient')
+                  : msg === 'bad-price'
+                    ? tr('market.badPrice')
+                    : tr('market.failed'),
       );
       reloadListings();
     } finally {
+      txInFlight.current = false;
       setBusyId(null);
     }
   };
@@ -278,6 +344,15 @@ export default function NameMarketScreen({
       const fresh = await fetchFreshListing(entry.id);
       if (!fresh.listing || !fresh.valid) {
         setStatus(tr('market.changed'));
+        reloadListings();
+        return;
+      }
+      if (fresh.deposited === null) {
+        // Unknown deposit is NOT a 0 deposit: without it the
+        // confirmation cannot state the effective price and
+        // the buy would carry minDeposit 0, dropping the
+        // on-chain protection. Refuse before any send.
+        setStatus(tr('market.unreadable'));
         reloadListings();
         return;
       }
@@ -314,7 +389,7 @@ export default function NameMarketScreen({
           text: tr('market.buy'),
           onPress: () => {
             if (deposited === null) {
-              setStatus(tr('market.failed'));
+              setStatus(tr('market.unreadable'));
               return;
             }
             const minDeposit = deposited;
@@ -332,7 +407,7 @@ export default function NameMarketScreen({
 
   const openPriceSheet = async (
     entry: NameEntry,
-    mode: 'list' | 'update',
+    mode: 'list' | 'update' | 'revive',
     currentPrice?: bigint,
   ) => {
     setListMode(mode);
@@ -351,18 +426,25 @@ export default function NameMarketScreen({
     }
   };
 
-  const confirmCancel = (entry: NameEntry) => {
-    Alert.alert(tr('market.cancelTitle', { name: entry.name }), '', [
-      { text: tr('common.close'), style: 'cancel' },
-      {
-        text: tr('market.cancel'),
-        style: 'destructive',
-        onPress: () =>
-          runTx(entry, (kind, secret) =>
-            cancelListing(kind, secret, entry.id),
-          ),
-      },
-    ]);
+  const confirmCancel = (entry: NameEntry, thirdParty = false) => {
+    Alert.alert(
+      tr(
+        thirdParty ? 'market.cancelStaleTitle' : 'market.cancelTitle',
+        { name: entry.name },
+      ),
+      thirdParty ? tr('market.cancelStaleBody') : '',
+      [
+        { text: tr('common.close'), style: 'cancel' },
+        {
+          text: tr(thirdParty ? 'market.cancelStale' : 'market.cancel'),
+          style: 'destructive',
+          onPress: () =>
+            runTx(entry, (kind, secret) =>
+              cancelListing(kind, secret, entry.id),
+            ),
+        },
+      ],
+    );
   };
 
   const submitList = () => {
@@ -376,9 +458,11 @@ export default function NameMarketScreen({
     setListTarget(null);
     setPriceText('');
     runTx(entry, (kind, secret) =>
-      listMode === 'update'
-        ? updateListingPrice(kind, secret, entry.id, price)
-        : listName(kind, secret, entry.id, price),
+      // 'revive' is updatePrice on my stale listing (the
+      // library re-approves first when approval is gone).
+      listMode === 'list'
+        ? listName(kind, secret, entry.id, price)
+        : updateListingPrice(kind, secret, entry.id, price),
     );
   };
 
@@ -397,9 +481,13 @@ export default function NameMarketScreen({
           {tr('market.title')}
         </Text>
         <Pressable
-          onPress={() => {
+          onPress={async () => {
             setEntries(directoryEntries());
-            reloadListings();
+            detailsWanted.current.clear();
+            setDetails(new Map());
+            if (!(await reloadListings())) {
+              setStatus(tr('market.unreadable'));
+            }
           }}
           hitSlop={8}
         >
@@ -590,7 +678,7 @@ export default function NameMarketScreen({
                     ) : null}
                   </View>
                 </Pressable>
-                {configured && !busy ? (
+                {configured && !busy && busyId === null ? (
                   (() => {
                     const me = (app.address ?? '').toLowerCase();
                     const iAmSeller =
@@ -609,6 +697,33 @@ export default function NameMarketScreen({
                           >
                             <Text style={styles.actionText}>
                               {tr('market.updatePrice')}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={styles.actionBtn}
+                            onPress={() => confirmCancel(item)}
+                          >
+                            <Text style={styles.actionText}>
+                              {tr('market.cancel')}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      );
+                    }
+                    if (listing && mine && iAmSeller && !valid) {
+                      // My stale listing on a name I still own:
+                      // revive it (re-approval + updatePrice,
+                      // fresh 30-day expiry) or cancel it.
+                      return (
+                        <View style={{ marginStart: 10, gap: 6 }}>
+                          <Pressable
+                            style={styles.actionBtn}
+                            onPress={() =>
+                              openPriceSheet(item, 'revive', listing.price)
+                            }
+                          >
+                            <Text style={styles.actionText}>
+                              {tr('market.revive')}
                             </Text>
                           </Pressable>
                           <Pressable
@@ -651,6 +766,23 @@ export default function NameMarketScreen({
                         </Pressable>
                       );
                     }
+                    if (listing && !valid && !mine && !iAmSeller) {
+                      // Third party facing a stale listing:
+                      // cancelStale is permissionless. The
+                      // library re-reads fresh and refuses
+                      // unless staleness is provable, so this
+                      // can never clear a live listing.
+                      return (
+                        <Pressable
+                          style={styles.actionBtn}
+                          onPress={() => confirmCancel(item, true)}
+                        >
+                          <Text style={styles.actionText}>
+                            {tr('market.cancelStale')}
+                          </Text>
+                        </Pressable>
+                      );
+                    }
                     if (!listing && mine) {
                       return (
                         <Pressable
@@ -687,7 +819,9 @@ export default function NameMarketScreen({
                 ? tr(
                     listMode === 'update'
                       ? 'market.updateTitle'
-                      : 'market.listTitle',
+                      : listMode === 'revive'
+                        ? 'market.reviveTitle'
+                        : 'market.listTitle',
                     { name: listTarget.name },
                   )
                 : ''}
@@ -726,7 +860,9 @@ export default function NameMarketScreen({
                 {tr(
                   listMode === 'update'
                     ? 'market.updatePrice'
-                    : 'market.list',
+                    : listMode === 'revive'
+                      ? 'market.revive'
+                      : 'market.list',
                 )}
               </Text>
             </Pressable>

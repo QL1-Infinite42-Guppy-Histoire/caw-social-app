@@ -8,6 +8,19 @@
  * device through the injected KV store, so repeat searches are
  * instant.
  *
+ * A FAILED slot read is neither a success nor permanent (H9):
+ * a null batch slot, an undecodable result, and an empty string
+ * (a minted id's usernames(id − 1) slot always carries its name,
+ * so '' can only mean the read did not really answer) all leave
+ * the id UNKNOWN — names[id] stays '' — while the ids around it
+ * are still recorded. The next ensureDirectory() call retries
+ * exactly the unknown ids (plus any minted since), so one bad
+ * slot can neither poison the persisted directory with a
+ * permanent blank nor block every later name behind it. The
+ * persisted form is unchanged ({ upTo, names }): a cache written
+ * by an older build, blanks and all, heals itself on the next
+ * run because blanks inside upTo are exactly the retry list.
+ *
  * Names are read through usernames(id − 1) — the corrected slot,
  * which the mint records proved equal to the name on the token's
  * card (see readCardName in cawApi.ts). That read is a short string,
@@ -17,7 +30,8 @@
  * card itself.
  *
  * Pure logic + injected storage, so it can be verified in Node
- * (see scripts/verify-follow.mjs).
+ * (see scripts/verify-follow.mjs and
+ * scripts/verify-namedirectory.mjs).
  */
 import { CAW_NAME, SEL } from '../config';
 import { decStringRet, word } from './cawCore';
@@ -33,10 +47,15 @@ const DIR_KEY = 'caw-name-directory-v1';
 const BATCH = 120;
 
 let kv: KVStorage | null = null;
-/** names[id] for id >= 1; index 0 unused. '' = not fetched yet. */
+/** names[id] for id >= 1; index 0 unused. '' = unknown: not
+ *  fetched yet, or its last read failed and it awaits a retry. */
 let names: string[] = [''];
-/** Highest id with a fetched name (contiguous from 1). */
-let fetchedUpTo = 0;
+/** Highest id a scan has attempted (the persisted watermark).
+ *  Ids at or below it with names[id] === '' are failed slots
+ *  to retry, NOT fetched names. */
+let scannedUpTo = 0;
+/** How many ids currently carry a known (non-empty) name. */
+let knownCount = 0;
 let loading: Promise<void> | null = null;
 let hydrated = false;
 
@@ -61,7 +80,11 @@ async function hydrate(): Promise<void> {
     const j = JSON.parse(raw);
     if (j && Array.isArray(j.names) && typeof j.upTo === 'number') {
       names = [''].concat(j.names.slice(1).map((n: unknown) => String(n || '')));
-      fetchedUpTo = Math.min(j.upTo, names.length - 1);
+      scannedUpTo = Math.max(0, Math.min(j.upTo, names.length - 1));
+      knownCount = 0;
+      for (let id = 1; id < names.length; id++) {
+        if (names[id]) knownCount++;
+      }
     }
   } catch {
     /* a broken cache just means a fresh scan */
@@ -73,7 +96,12 @@ async function persist(): Promise<void> {
   try {
     await kv.setItem(
       DIR_KEY,
-      JSON.stringify({ upTo: fetchedUpTo, names }),
+      // Dense array: unknown ids persist as explicit '' blanks
+      // (the retry list), never as sparse holes/nulls.
+      JSON.stringify({
+        upTo: scannedUpTo,
+        names: Array.from({ length: names.length }, (_, i) => names[i] || ''),
+      }),
     );
   } catch {
     /* persistence is an optimisation, never a blocker */
@@ -86,9 +114,13 @@ export interface DirectoryProgress {
 }
 
 /**
- * Fetch every name not yet in the directory (batched RPC reads).
- * Safe to call repeatedly; concurrent calls share one run. Reports
- * progress as (fetched ids / current totalSupply).
+ * Fetch every name not yet known to the directory (batched RPC
+ * reads): ids minted since the last scan AND ids whose earlier
+ * slot read failed. Safe to call repeatedly; concurrent calls
+ * share one run, and each id is attempted at most once per run,
+ * so a persistently failing slot ends the run still unknown —
+ * never recorded as fetched — and is retried by the next call.
+ * Reports progress as (known names / current totalSupply).
  */
 export function ensureDirectory(
   onProgress?: (p: DirectoryProgress) => void,
@@ -98,36 +130,40 @@ export function ensureDirectory(
       try {
         await hydrate();
         const supply = Number(await totalSupply());
-        if (onProgress) onProgress({ done: fetchedUpTo, total: supply });
-        while (fetchedUpTo < supply) {
-          const from = fetchedUpTo + 1;
-          const to = Math.min(from + BATCH - 1, supply);
-          const calls = [];
-          for (let id = from; id <= to; id++) {
-            calls.push({
-              to: CAW_NAME,
-              data: SEL.usernames + word(BigInt(id - 1)),
-            });
-          }
+        if (onProgress) onProgress({ done: knownCount, total: supply });
+        // The work list for this run, snapshotted once: every
+        // unknown id up to the current supply. Known ids are
+        // never re-read (a minted name cannot change).
+        const todo: number[] = [];
+        for (let id = 1; id <= supply; id++) {
+          if (!names[id]) todo.push(id);
+        }
+        for (let base = 0; base < todo.length; base += BATCH) {
+          const slice = todo.slice(base, base + BATCH);
+          const calls = slice.map((id) => ({
+            to: CAW_NAME,
+            data: SEL.usernames + word(BigInt(id - 1)),
+          }));
           const results = await ethCallBatch(calls);
-          let advanced = fetchedUpTo;
-          for (let i = 0; i < results.length; i++) {
+          slice.forEach((id, i) => {
             const r = results[i];
-            if (r === null) break; // stop the contiguous run here
+            if (r === null || r === undefined) return; // unknown; retry next run
             let n = '';
             try {
               n = decStringRet(r);
             } catch {
-              n = '';
+              return; // undecodable — not a fetched name
             }
-            names[from + i] = n;
-            advanced = from + i;
-          }
-          if (advanced === fetchedUpTo) break; // no progress — retry later
-          fetchedUpTo = advanced;
-          if (onProgress) onProgress({ done: fetchedUpTo, total: supply });
-          if (advanced < to) break; // a gap appeared; next call resumes
+            if (!n) return; // empty slot answer — not a fetched name
+            if (!names[id]) knownCount++;
+            names[id] = n;
+          });
+          if (onProgress) onProgress({ done: knownCount, total: supply });
         }
+        // The watermark records how far scans have ATTEMPTED;
+        // blanks at or below it are the next run's retry list,
+        // so advancing it past a failed slot loses nothing.
+        if (supply > scannedUpTo) scannedUpTo = supply;
         await persist();
       } finally {
         loading = null;
@@ -139,39 +175,41 @@ export function ensureDirectory(
 
 export function directoryStatus(): DirectoryProgress & { ready: boolean } {
   return {
-    done: fetchedUpTo,
-    total: Math.max(fetchedUpTo, names.length - 1),
-    ready: fetchedUpTo > 0,
+    done: knownCount,
+    total: Math.max(scannedUpTo, names.length - 1),
+    ready: knownCount > 0,
   };
 }
 
 /**
  * The directory's already-fetched name for one id, synchronously
- * (undefined when the directory has not covered the id yet). The
- * directory reads names from the same card family as readCardName,
- * so this is a safe cache answer for bulk readers (v0.4.5: the
- * my-names enumeration consults it before paying for a tokenURI
- * read per name).
+ * (undefined when the id is not known yet — never scanned, or
+ * its slot read failed and awaits a retry). The directory reads
+ * names from the same card family as readCardName, so this is a
+ * safe cache answer for bulk readers (v0.4.5: the my-names
+ * enumeration consults it before paying for a tokenURI read
+ * per name).
  */
 export function directoryName(idIn: bigint): string | undefined {
   const id = Number(idIn);
-  if (!Number.isSafeInteger(id) || id < 1 || id > fetchedUpTo) {
+  if (!Number.isSafeInteger(id) || id < 1) {
     return undefined;
   }
   return names[id] || undefined;
 }
 
-/** All fetched entries (id order). */
+/** All known entries (id order); unknown/failed ids are absent. */
 export function directoryEntries(): NameEntry[] {
   const out: NameEntry[] = [];
-  for (let id = 1; id <= fetchedUpTo; id++) {
+  const limit = Math.max(scannedUpTo, names.length - 1);
+  for (let id = 1; id <= limit; id++) {
     if (names[id]) out.push({ id: BigInt(id), name: names[id] });
   }
   return out;
 }
 
 /**
- * Partial-match search over the fetched directory. Ranking: exact
+ * Partial-match search over the known directory. Ranking: exact
  * match first, then prefix matches, then substring matches (each
  * group in id order). Case-insensitive; the query is trimmed.
  */
@@ -181,7 +219,8 @@ export function searchDirectory(query: string, limit = 50): NameEntry[] {
   const exact: NameEntry[] = [];
   const prefix: NameEntry[] = [];
   const sub: NameEntry[] = [];
-  for (let id = 1; id <= fetchedUpTo; id++) {
+  const scanned = Math.max(scannedUpTo, names.length - 1);
+  for (let id = 1; id <= scanned; id++) {
     const n = names[id];
     if (!n) continue;
     const ln = n.toLowerCase();
@@ -196,7 +235,8 @@ export function searchDirectory(query: string, limit = 50): NameEntry[] {
 /** Drop the in-memory directory (tests / a fresh start). */
 export function resetDirectoryForTest(): void {
   names = [''];
-  fetchedUpTo = 0;
+  scannedUpTo = 0;
+  knownCount = 0;
   loading = null;
   hydrated = false;
 }

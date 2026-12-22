@@ -338,11 +338,24 @@ export function fmtCardDisplay(
     : { text: fmtAmountCardDec(raw, decimals), abbreviated: false };
 }
 
-/** Parse a plain decimal amount (up to 18 decimals) into wei, or null. */
+/** Largest value an EVM uint256 word can hold. Prices/amounts
+ *  above it cannot be ABI-encoded — word() would silently emit
+ *  an over-long, malformed calldata word — so they are refused
+ *  at parse/assert time, never truncated. */
+export const UINT256_MAX = 2n ** 256n - 1n;
+
+/** Parse a plain decimal amount (up to 18 decimals) into wei,
+ *  or null when malformed or above the uint256 cap. */
 export function parseAmount(str: string): bigint | null {
-  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec((str || '').trim());
+  const s = (str || '').trim();
+  // uint256 wei is ~1.16e77, i.e. at most 60 integer digits at
+  // 18 decimals; anything far longer is over the cap (and a
+  // pasted megabyte of digits must not become a giant BigInt).
+  if (s.length > 100) return null;
+  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(s);
   if (!m) return null;
-  return BigInt(m[1]) * 10n ** 18n + BigInt((m[2] || '').padEnd(18, '0'));
+  const v = BigInt(m[1]) * 10n ** 18n + BigInt((m[2] || '').padEnd(18, '0'));
+  return v > UINT256_MAX ? null : v;
 }
 
 /* ==== signing core (verified) ==== */

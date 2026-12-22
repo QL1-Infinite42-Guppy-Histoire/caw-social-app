@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  FlatList,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -378,67 +378,84 @@ export default function MyNamesScreen() {
     }
   };
 
+  /* Virtualized list (H12): a wallet can hold well over a
+   * thousand names (1,458 for the user), and the old ScrollView
+   * mounted every card at once — each card also fires its own
+   * followerCount read on mount, so opening this screen meant
+   * ~1,458 renders and ~1,458 RPCs before the first scroll.
+   * FlatList mounts only the visible window; the header, the
+   * loading skeleton, and the empty verdict keep their exact
+   * previous shapes as header/empty components. */
   return (
-    <ScrollView
+    <FlatList
       style={S.screen}
       contentContainerStyle={{ paddingBottom: 32 }}
+      data={app.myTokens}
+      /* The accordion/busy sets live outside the data; without
+         extraData a toggle would not repaint the visible rows. */
+      extraData={[openSet, busyIds]}
+      keyExtractor={(t) => t.id.toString()}
+      initialNumToRender={12}
+      maxToRenderPerBatch={12}
+      windowSize={7}
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
       }
-    >
-      {/* v0.6.1: the duplicated screen title is gone (the hub
-          back row already names this section); the balance
-          lines sit flat above the list, amounts abbreviated
-          (fmtCardDisplay — no raw 99,929,339.38 strings). */}
-      <View style={{ paddingHorizontal: 16, paddingTop: 14 }}>
-        <Text style={S.body}>
-          CAW: <Text style={{ fontWeight: '700' }}>{app.qcaw !== null ? fmtCardDisplay(app.qcaw, 18).text : '…'}</Text>
-        </Text>
-        {app.myTokens.length > 0 ? (
-          <Text style={[S.small, { marginTop: 6 }]}>
-            {tr('mine.summary', {
-              count: String(app.myTokens.length),
-              total: fmtCardDisplay(totalInNames, 18).text,
-            })}
+      ListHeaderComponent={
+        /* v0.6.1: the duplicated screen title is gone (the hub
+            back row already names this section); the balance
+            lines sit flat above the list, amounts abbreviated
+            (fmtCardDisplay — no raw 99,929,339.38 strings). */
+        <View style={{ paddingHorizontal: 16, paddingTop: 14 }}>
+          <Text style={S.body}>
+            CAW: <Text style={{ fontWeight: '700' }}>{app.qcaw !== null ? fmtCardDisplay(app.qcaw, 18).text : '…'}</Text>
           </Text>
-        ) : null}
-      </View>
-      {app.myTokens.length === 0 && !app.myTokensReady ? (
-        /* Still reading (v0.4.5): an empty list here means the
-         * enumeration has not finished — show progress, never
-         * the "no names" verdict. Placeholder rows keep the wait
-         * shaped like the list that is coming. */
-        <View style={{ marginTop: 14, alignItems: 'center' }}>
-          <ActivityIndicator color={ACCENT} />
-          <Text style={[S.small, { marginTop: 10 }]}>
-            {tr('mine.loading')}
-          </Text>
-          <View style={{ alignSelf: 'stretch', marginTop: 6 }}>
-            {[0, 1, 2].map((i) => (
-              <View key={i} style={styles.skeletonRow}>
-                <View style={styles.skeletonCircle} />
-                <View style={{ flex: 1, marginStart: 10, gap: 6 }}>
-                  <View style={[styles.skeletonBar, { width: '45%' }]} />
-                  <View style={[styles.skeletonBar, { width: '70%' }]} />
-                </View>
-              </View>
-            ))}
-          </View>
+          {app.myTokens.length > 0 ? (
+            <Text style={[S.small, { marginTop: 6 }]}>
+              {tr('mine.summary', {
+                count: String(app.myTokens.length),
+                total: fmtCardDisplay(totalInNames, 18).text,
+              })}
+            </Text>
+          ) : null}
         </View>
-      ) : app.myTokens.length === 0 ? (
-        <Text style={[S.body, { marginTop: 14, paddingHorizontal: 16 }]}>{tr('mine.none')}</Text>
-      ) : (
-        app.myTokens.map((t) => (
-          <NameCard
-            key={t.id.toString()}
-            token={t}
-            expanded={openSet.has(t.id.toString())}
-            onToggle={() => toggle(t.id.toString())}
-            onBusyChange={onBusyChange}
-          />
-        ))
+      }
+      ListEmptyComponent={
+        !app.myTokensReady ? (
+          /* Still reading (v0.4.5): an empty list here means the
+           * enumeration has not finished — show progress, never
+           * the "no names" verdict. Placeholder rows keep the wait
+           * shaped like the list that is coming. */
+          <View style={{ marginTop: 14, alignItems: 'center' }}>
+            <ActivityIndicator color={ACCENT} />
+            <Text style={[S.small, { marginTop: 10 }]}>
+              {tr('mine.loading')}
+            </Text>
+            <View style={{ alignSelf: 'stretch', marginTop: 6 }}>
+              {[0, 1, 2].map((i) => (
+                <View key={i} style={styles.skeletonRow}>
+                  <View style={styles.skeletonCircle} />
+                  <View style={{ flex: 1, marginStart: 10, gap: 6 }}>
+                    <View style={[styles.skeletonBar, { width: '45%' }]} />
+                    <View style={[styles.skeletonBar, { width: '70%' }]} />
+                  </View>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : (
+          <Text style={[S.body, { marginTop: 14, paddingHorizontal: 16 }]}>{tr('mine.none')}</Text>
+        )
+      }
+      renderItem={({ item: t }) => (
+        <NameCard
+          token={t}
+          expanded={openSet.has(t.id.toString())}
+          onToggle={() => toggle(t.id.toString())}
+          onBusyChange={onBusyChange}
+        />
       )}
-    </ScrollView>
+    />
   );
 }
 

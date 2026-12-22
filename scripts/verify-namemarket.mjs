@@ -137,7 +137,7 @@ check('ETH-QL1 development entry in drawer', drawer.includes('drawer.ethQl1'));
 check('name market entry in drawer', drawer.includes('drawer.nameMarket'));
 
 const appJson = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
-check('version bumped', appJson.expo.version === '0.7.16' && appJson.expo.android.versionCode === 64);
+check('version bumped', appJson.expo.version === '0.7.17' && appJson.expo.android.versionCode === 65);
 
 const media = require(BUILD + '/lib/mediaApi.js');
 check(
@@ -166,6 +166,266 @@ check('own-post gate on delete button', uiSrc.includes('app.myTokens.some((t) =>
 const i18nSrc = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8');
 check('honest delete wording JA', i18nSrc.includes('チェーン上の投稿は消せず'));
 check('restore availability wording JA', i18nSrc.includes('削除した自分の投稿'));
+
+
+/* ---- RPC timeout / invalid-response / mutex / cap (H5-H8) ---- */
+const core = require(BUILD + '/lib/cawCore.js');
+const api = require(BUILD + '/lib/cawApi.js');
+
+check('RPC timeout is 15s (10-20s band)', api.RPC_TIMEOUT_MS === 15000);
+check(
+  'parseAmount uint256 cap',
+  core.parseAmount('1.5') === 15n * 10n ** 17n &&
+    core.parseAmount(
+      // floor((2^256-1)/1e18) whole tokens still parses; +1 token overflows
+      ((2n ** 256n - 1n) / 10n ** 18n).toString(),
+    ) !== null &&
+    core.parseAmount(
+      ((2n ** 256n - 1n) / 10n ** 18n + 1n).toString(),
+    ) === null &&
+    core.parseAmount('9'.repeat(200)) === null &&
+    core.parseAmount('0') === 0n,
+);
+check(
+  'decodeNameDetail: invalid slot is null, real zero stays 0',
+  (() => {
+    const zeroWord = '0x' + '0'.repeat(64);
+    const ownerWord = '0x' + '0'.repeat(24) + '11'.repeat(20);
+    const a = market.decodeNameDetail('0x', '0x');
+    const b = market.decodeNameDetail(ownerWord, zeroWord);
+    const c = market.decodeNameDetail(zeroWord, 'garbage');
+    const d = market.decodeNameDetail(null, null);
+    return (
+      a.owner === null && a.deposited === null &&
+      b.owner.endsWith('1111') && b.deposited === 0n &&
+      c.owner === null && c.deposited === null &&
+      d.owner === null && d.deposited === null
+    );
+  })(),
+);
+check(
+  'decodeListingDetails: malformed throws, inactive is null',
+  (() => {
+    const throws = (h) => {
+      try { market.decodeListingDetails(4n, h); return false; }
+      catch (e) { return e.message === 'invalid-rpc-response'; }
+    };
+    return (
+      throws('0x') &&
+      throws('0xzz') &&
+      // active=1 but zero seller / zero price
+      throws('0x' + word(0) + word(0) + word(1893456000) + word(1)) &&
+      // active not 0/1
+      throws('0x' + addrWord('0x1111111111111111111111111111111111111111') + word(20) + word(1893456000) + word(2)) &&
+      market.decodeListingDetails(4n, '0x' + word(0) + word(0) + word(0) + word(0)) === null
+    );
+  })(),
+);
+check(
+  'decodeListings: malformed throws instead of garbage/empty',
+  (() => {
+    const throws = (h) => {
+      try { market.decodeListings(h); return false; }
+      catch (e) { return e.message === 'invalid-rpc-response'; }
+    };
+    return (
+      throws('0x') &&
+      throws('not hex') &&
+      // offsets point past the payload
+      throws('0x' + word(9999) + word(224) + word(320) + word(416)) &&
+      // array lengths disagree (ids 2, sellers 1)
+      throws(
+        '0x' + word(128) + word(224) + word(288) + word(384) +
+        word(2) + word(4) + word(6) +
+        word(1) + addrWord('0x1111111111111111111111111111111111111111') +
+        word(2) + word(20) + word(10) +
+        word(2) + word(1893456000) + word(1893456001),
+      )
+    );
+  })(),
+);
+
+// Mutex: concurrent write rejected, never queued; released on throw.
+{
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const first = market.runMarketWriteExclusive(async () => {
+    await gate;
+    return 'first';
+  });
+  let busyMsg = '';
+  try {
+    await market.runMarketWriteExclusive(async () => 'second');
+  } catch (e) { busyMsg = e.message; }
+  release();
+  const firstResult = await first;
+  let threw = false;
+  try {
+    await market.runMarketWriteExclusive(async () => { throw new Error('x'); });
+  } catch { threw = true; }
+  const after = await market.runMarketWriteExclusive(async () => 'after');
+  check(
+    'market write mutex rejects concurrent, releases after throw',
+    busyMsg === 'market-busy' && firstResult === 'first' && threw && after === 'after' && market.marketWriteBusy() === false,
+  );
+}
+
+// RPC layer with a stubbed fetch.
+{
+  const realFetch = globalThis.fetch;
+  const jsonRes = (body, ok = true, status = 200) => ({
+    ok, status, json: async () => body,
+  });
+  const wordHex = (v) => '0x' + BigInt(v).toString(16).padStart(64, '0');
+  try {
+    // Valid word read.
+    globalThis.fetch = async () => jsonRes({ jsonrpc: '2.0', id: 1, result: wordHex(7) });
+    check('readUint valid word', (await api.readUint('0x' + '11'.repeat(20), '0x00')) === 7n);
+    // '0x' returndata must throw, not decode to 0.
+    globalThis.fetch = async () => jsonRes({ result: '0x' });
+    let m1 = '';
+    try { await api.readUint('0x' + '11'.repeat(20), '0x00'); } catch (e) { m1 = e.message; }
+    // Non-hex / wrong-type result must throw.
+    globalThis.fetch = async () => jsonRes({ result: 123 });
+    let m2 = '';
+    try { await api.ethCall('0x' + '11'.repeat(20), '0x00'); } catch (e) { m2 = e.message; }
+    // Missing result must throw.
+    globalThis.fetch = async () => jsonRes({ jsonrpc: '2.0', id: 1 });
+    let m3 = '';
+    try { await api.rpc('eth_blockNumber', []); } catch (e) { m3 = e.message; }
+    // HTTP error must throw even with a JSON body.
+    globalThis.fetch = async () => jsonRes({ result: wordHex(1) }, false, 500);
+    let m4 = '';
+    try { await api.rpc('eth_blockNumber', []); } catch (e) { m4 = e.message; }
+    check(
+      'invalid RPC responses throw, never 0',
+      m1 === 'invalid-rpc-response' && m2 === 'invalid-rpc-response' &&
+        m3 === 'invalid-rpc-response' && m4 === 'rpc-http-500',
+    );
+    // Batch slots: error / '0x' / short stay null, valid passes.
+    globalThis.fetch = async () => jsonRes([
+      { id: 1, result: wordHex(5) },
+      { id: 2, error: { message: 'revert' } },
+      { id: 3, result: '0x' },
+      { id: 4, result: '0x1234' },
+    ]);
+    const slots = await api.ethCallBatch([
+      { to: '0x' + '11'.repeat(20), data: '0x00' },
+      { to: '0x' + '11'.repeat(20), data: '0x00' },
+      { to: '0x' + '11'.repeat(20), data: '0x00' },
+      { to: '0x' + '11'.repeat(20), data: '0x00' },
+    ]);
+    check(
+      'batch invalid slots are null, not zero',
+      slots[0] === wordHex(5) && slots[1] === null && slots[2] === null && slots[3] === null,
+    );
+    // Batch transport failure: null slots, NO sequential fan-out.
+    let fetchCalls = 0;
+    globalThis.fetch = async () => { fetchCalls++; throw new Error('down'); };
+    const downSlots = await api.ethCallBatch([
+      { to: '0x' + '11'.repeat(20), data: '0x00' },
+      { to: '0x' + '11'.repeat(20), data: '0x00' },
+    ]);
+    check(
+      'batch transport failure yields nulls without fan-out',
+      downSlots.every((v) => v === null) && fetchCalls === 1,
+    );
+    // Batch refused (non-array JSON): sequential fallback still works.
+    fetchCalls = 0;
+    globalThis.fetch = async (url, init) => {
+      fetchCalls++;
+      const body = JSON.parse(init.body);
+      if (Array.isArray(body)) return jsonRes({ error: { message: 'batch not supported' } });
+      return jsonRes({ result: wordHex(9) });
+    };
+    const fbSlots = await api.ethCallBatch([
+      { to: '0x' + '11'.repeat(20), data: '0x00' },
+      { to: '0x' + '11'.repeat(20), data: '0x00' },
+    ]);
+    check(
+      'batch refusal falls back to sequential calls',
+      fbSlots.every((v) => v === wordHex(9)) && fetchCalls === 3,
+    );
+    // Timeout covers a hung request AND a hung body.
+    const hangUntilAbort = (signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+    globalThis.fetch = (url, init) => hangUntilAbort(init.signal);
+    let t1 = '';
+    try { await api.rpcAt('https://example.invalid', 'eth_blockNumber', [], 50); }
+    catch (e) { t1 = e.message; }
+    globalThis.fetch = async (url, init) => ({
+      ok: true, status: 200, json: () => hangUntilAbort(init.signal),
+    });
+    let t2 = '';
+    try { await api.rpcAt('https://example.invalid', 'eth_blockNumber', [], 50); }
+    catch (e) { t2 = e.message; }
+    check('RPC timeout covers headers and body', t1 === 'rpc-timeout' && t2 === 'rpc-timeout');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+check(
+  'all four market writes run under the mutex',
+  ['listNameInner', 'updateListingPriceInner', 'cancelListingInner', 'buyNameInner']
+    .every((n) => marketSrc.includes(n)) &&
+    (marketSrc.match(/return runMarketWriteExclusive\(/g) || []).length === 4,
+);
+check(
+  'provider request timeout set for market sends',
+  marketSrc.includes('new FetchRequest(RPC)') && marketSrc.includes('req.timeout = 15000'),
+);
+check(
+  'revive path: re-approval before updatePrice, owner-gated',
+  marketSrc.includes('ensureApproval(signer, tokenId)') &&
+    marketSrc.indexOf('ensureApproval(signer, tokenId)') <
+      marketSrc.indexOf('SEL.marketUpdatePrice') &&
+    marketSrc.includes("'already-listed'"),
+);
+check(
+  'cancelStale only when provably stale',
+  marketSrc.includes('provablyStale') && marketSrc.includes('fresh.approved === false'),
+);
+check(
+  'unknown balance/deposit abort as rpc-unreadable, not insufficient/zero',
+  marketSrc.includes("if (bal === null) throw new Error('rpc-unreadable')") &&
+    marketSrc.includes("if (fresh.deposited === null) throw new Error('rpc-unreadable')"),
+);
+check(
+  'price asserted within uint256 before sends',
+  marketSrc.includes('price > UINT256_MAX') && marketSrc.includes('assertPrice(expectedPrice)'),
+);
+check(
+  'screen: success vs refresh-failure vs unconfirmed messaging',
+  screenSrc.includes("tr('market.doneRefreshFail')") &&
+    screenSrc.includes("tr('hs.unconfirmed')") &&
+    screenSrc.includes("tr('market.busy')") &&
+    screenSrc.includes("tr('market.unreadable')"),
+);
+check(
+  'screen: revive + third-party cancelStale UI wired',
+  screenSrc.includes("openPriceSheet(item, 'revive'") &&
+    screenSrc.includes('confirmCancel(item, true)') &&
+    screenSrc.includes("tr('market.cancelStale')"),
+);
+check(
+  'screen: unknown deposit blocks buy confirmation',
+  screenSrc.includes('if (fresh.deposited === null)'),
+);
+const i18nMarket = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8');
+check(
+  'new market i18n keys in EN + JA (all dicts carry the key)',
+  ['market.doneRefreshFail', 'market.busy', 'market.unreadable', 'market.revive', 'market.cancelStale', 'market.cancelStaleBody']
+    .every((k) => (i18nMarket.split("'" + k + "'").length - 1) === 20) &&
+    i18nMarket.includes('出品を復活') && i18nMarket.includes('古い出品を消す'),
+);
+const apiSrc = readFileSync(new URL('../src/lib/cawApi.ts', import.meta.url), 'utf8');
+check(
+  'cawApi RPC fetches carry an abort signal',
+  apiSrc.includes('new AbortController()') && apiSrc.includes('signal: ctl.signal') &&
+    apiSrc.includes('RPC_TIMEOUT_MS = 15000'),
+);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

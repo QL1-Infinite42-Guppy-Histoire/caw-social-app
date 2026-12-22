@@ -248,6 +248,129 @@ export const S = StyleSheet.create({
   chipText: { fontSize: 12.5, color: '#0f1419' },
 });
 
+/* ---------- error boundary (H10) ---------- */
+
+/**
+ * The app's render-crash safety net. Before this, any throw
+ * during rendering (a malformed post, a bad profile payload, a
+ * screen bug) took the whole app down to a blank/crashed
+ * screen with no way back short of killing the app.
+ *
+ * Deliberately dependency-free: no hooks, no app context, no
+ * data reads — the fallback is plain text and buttons over the
+ * static styles above, so it can render even when the crash is
+ * in the provider or a screen that everything else depends on.
+ * (tr() is a module-level dictionary lookup, safe here.)
+ *
+ * Recovery paths, in order:
+ *  - "Try again" clears the error and re-renders the children
+ *    in place (a transient bad payload usually passes).
+ *  - When the caller passes onClose (the modal boundaries in
+ *    App.tsx), a Close button leaves the broken surface
+ *    entirely — the rest of the app keeps running.
+ *  - resetKey: when it changes while an error is showing, the
+ *    error clears by itself, so switching tabs or opening a
+ *    different profile/post never inherits the last crash.
+ *
+ * Scope honesty: a boundary catches render/lifecycle throws in
+ * its subtree only. Async failures and event-handler throws are
+ * not caught here; those keep their existing per-call handling.
+ */
+export class ErrorBoundary extends React.Component<
+  {
+    children: React.ReactNode;
+    resetKey?: string;
+    onClose?: () => void;
+    /** Fallback fills its parent absolutely instead of taking
+     *  layout space — for overlay children (the drawer) whose
+     *  normal render is absolutely positioned, so a crash while
+     *  closed cannot squeeze the screen behind it. */
+    overlay?: boolean;
+  },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error): { error: Error } {
+    return { error };
+  }
+
+  componentDidUpdate(prev: { resetKey?: string }): void {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+
+  render(): React.ReactNode {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <View
+        style={[
+          errorBoundaryStyles.wrap,
+          this.props.overlay && errorBoundaryStyles.overlay,
+        ]}
+      >
+        <Text style={S.h1}>{tr('app.name')}</Text>
+        <Text style={[S.body, errorBoundaryStyles.body]}>
+          {tr('mod.errFail')}
+        </Text>
+        {error.message ? (
+          <Text style={[S.tiny, errorBoundaryStyles.detail]} numberOfLines={3}>
+            {error.message}
+          </Text>
+        ) : null}
+        <Pressable
+          style={({ pressed }) => [
+            S.bigBtn,
+            errorBoundaryStyles.btn,
+            pressed && { opacity: 0.7 },
+          ]}
+          onPress={() => this.setState({ error: null })}
+          accessibilityRole="button"
+        >
+          <Text style={S.bigBtnText}>{tr('profile.retry')}</Text>
+        </Pressable>
+        {this.props.onClose ? (
+          <Pressable
+            style={({ pressed }) => [
+              S.ghostBtn,
+              errorBoundaryStyles.btn,
+              pressed && { opacity: 0.7 },
+            ]}
+            onPress={this.props.onClose}
+            accessibilityRole="button"
+          >
+            <Text style={S.ghostBtnText}>{tr('common.close')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  }
+}
+
+const errorBoundaryStyles = StyleSheet.create({
+  wrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    backgroundColor: '#fff',
+  },
+  overlay: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    start: 0,
+    end: 0,
+    zIndex: 50,
+    elevation: 50,
+  },
+  body: { marginTop: 10, textAlign: 'center' },
+  detail: { marginTop: 8, textAlign: 'center' },
+  btn: { marginTop: 16, minWidth: 180 },
+});
+
 /* ---------- line icons (same feather-style paths as the web) ---------- */
 export function StarIcon({ size = 18, color = '#536471', filled = false }: { size?: number; color?: string; filled?: boolean }) {
   return (

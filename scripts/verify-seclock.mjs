@@ -165,10 +165,24 @@ const AL = await import(OUT + '/lib/autoLock.js');
       AL.autoLockDue(bg, t0 + 60000) === true,
     'M4: backgrounded past the grace → lock is due (boundary inclusive)',
   );
-  const back = AL.autoLockOnForeground(bg);
+  const back = AL.autoLockForeground(bg, t0 + 59999);
   ok(
-    AL.autoLockDue(back, t0 + 999999) === false,
+    back.lock === false &&
+      AL.autoLockDue(back.state, t0 + 999999) === false,
     'M4: returning inside the grace cancels the lock',
+  );
+  // H1: the background timer may be suspended by the OS and
+  // never fire — the foreground transition itself must lock
+  // when the grace elapsed while away.
+  const late = AL.autoLockForeground(bg, t0 + 60000);
+  ok(
+    late.lock === true && late.state.backgroundSince === null,
+    'H1: returning after the grace locks on foreground (timer-independent)',
+  );
+  const neverBg = AL.autoLockForeground(AL.autoLockInitial, t0 + 999999);
+  ok(
+    neverBg.lock === false,
+    'H1: foregrounding without a background period never locks',
   );
 }
 
@@ -202,10 +216,102 @@ const AL = await import(OUT + '/lib/autoLock.js');
       ctx.includes("next === 'background'"),
     'M4 wiring: AppContext starts the clock on background and locks via the state machine',
   );
+  ok(
+    ctx.includes('autoLockForeground(') && ctx.includes('decision.lock'),
+    'H1 wiring: AppContext re-checks elapsed time on foreground and locks when due',
+  );
   const reveal = read('src/screens/RevealSecretScreen.tsx');
   ok(
     reveal.includes('verifyPasswordThrottled'),
     'M3 wiring: the secret-reveal gate uses the throttled verify too',
+  );
+}
+
+/* ---------- H3: registry missing vs error/corrupt ---------- */
+{
+  const read = (p) => readFileSync(ROOT + '/' + p, 'utf8');
+  const ws = read('src/lib/walletStore.ts');
+  ok(
+    ws.includes("status: 'missing'") && ws.includes("status: 'error'") &&
+      ws.includes('type ListRead'),
+    'H3: readList distinguishes a missing registry from an error/corrupt one',
+  );
+  const mig = ws.slice(
+    ws.indexOf('async function runMigration'),
+    ws.indexOf('async function ensureMigrated'),
+  );
+  ok(
+    mig.includes("listRead.status === 'error'") &&
+      mig.indexOf("listRead.status === 'error'") < mig.indexOf('writeList'),
+    'H3: migration writes nothing when the registry is unreadable',
+  );
+  ok(
+    mig.indexOf('secretKeyFor(info.address)') > -1 &&
+      mig.indexOf('secretKeyFor(info.address)') < mig.indexOf('await writeList([info])'),
+    'H3: migration copies+verifies the secret BEFORE writing the registry',
+  );
+  ok(
+    ws.includes('migrationInFlight'),
+    'H3: concurrent migration callers share one in-flight run (no latch on failure)',
+  );
+  const save = ws.slice(
+    ws.indexOf('export async function saveWallet'),
+    ws.indexOf('/**\n * Secret of the given wallet'),
+  );
+  ok(
+    save.includes("listRead.status === 'error'") &&
+      save.includes("throw new Error('wallet-registry-unreadable')") &&
+      save.indexOf('wallet-registry-unreadable') < save.indexOf('writeList(next)'),
+    'H3: saveWallet refuses to overwrite an unreadable registry',
+  );
+  const delAll = ws.slice(ws.indexOf('export async function deleteWallet()'));
+  ok(
+    delAll.includes("listRead.status === 'error'") &&
+      delAll.indexOf('wallet-registry-unreadable') <
+        delAll.indexOf('deleteItemAsync(LIST_KEY'),
+    'H3: delete-all refuses when secrets cannot be enumerated (no orphaning)',
+  );
+  ok(
+    ws.includes('hasPasswordVerifier') &&
+      !/hasPasswordVerifier[\s\S]{0,300}catch \{\s*return false/.test(ws),
+    'H1/H3: a verifier read error throws instead of answering "no verifier"',
+  );
+}
+
+/* ---------- H11: password prompt race ---------- */
+{
+  const ctx = readFileSync(ROOT + '/src/context/AppContext.tsx', 'utf8');
+  const ask = ctx.slice(
+    ctx.indexOf('const askPassword'),
+    ctx.indexOf('const answerPwPrompt'),
+  );
+  ok(
+    ask.includes('pwPromptRef.current') && ask.includes('existing.promise'),
+    'H11: concurrent askPassword callers share the pending prompt (none orphaned)',
+  );
+  const answer = ctx.slice(
+    ctx.indexOf('const answerPwPrompt'),
+    ctx.indexOf('const runAuth'),
+  );
+  ok(
+    answer.includes('prompt.answering') && answer.includes('settlePwPrompt'),
+    'H11: duplicate answers are ignored while the original still settles waiters',
+  );
+  ok(
+    ctx.includes('pwPromptRef.current === prompt'),
+    'H11: settle/cleanup is identity-checked (a stale completion clears no new prompt)',
+  );
+  ok(
+    ctx.includes('authInFlight'),
+    'H11: concurrent runAuth requests share one auth prompt',
+  );
+  const lockBody = ctx.slice(
+    ctx.indexOf('const lock = useCallback'),
+    ctx.indexOf('/* Auto-lock'),
+  );
+  ok(
+    lockBody.includes('settlePwPrompt(prompt, false)'),
+    'H11: lock() settles a pending prompt as refused (no post-lock completion)',
   );
 }
 
@@ -220,7 +326,7 @@ const AL = await import(OUT + '/lib/autoLock.js');
     appJson.expo.plugins.includes('./plugins/withAllowBackupFalse.js'),
     'S1: the local manifest plugin is registered',
   );
-  ok(appJson.expo.android.versionCode === 61, 'release: versionCode is 61');
+  ok(appJson.expo.android.versionCode === 65, 'release: versionCode is 65');
   const plugin = readFileSync(ROOT + '/plugins/withAllowBackupFalse.js', 'utf8');
   ok(
     plugin.includes('withAndroidManifest') &&
