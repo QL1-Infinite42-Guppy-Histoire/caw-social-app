@@ -74,14 +74,14 @@ export const QCAW = '0xd2140E16aDf37194036865E90BbCA1139b739d0D';
  * an honest deployment-pending state. Never point this at a
  * contract whose feeBps() is not 0.
  */
-export const CAWNAME_MARKETPLACE = '';
+export const CAWNAME_MARKETPLACE =
+  '0x54f6b49e74c3AeaD1a00e9c3F0fA5fd14F679BFC';
 /**
  * SHA-256 (lowercase hex, no 0x) of the AUDITED marketplace
  * runtime bytecode (7531 bytes, contract commit 487a370).
- * The address above stays EMPTY until the user deploys;
- * filling it REQUIRES a rebuild + version bump — writes
- * fail closed while the address is unset or the on-chain
- * code hash differs from this constant.
+ * Deployed by the user; runtime verified 7531 bytes with
+ * this hash, feeBps()=0. Writes fail closed if the
+ * on-chain code hash ever differs from this constant.
  */
 export const CAWNAME_MARKETPLACE_CODE_SHA256 =
   'e1fdb2d855c5cbc69b5415137138dd2807b636a29115c157eadf5bed5a4f0d04';
@@ -155,8 +155,8 @@ export const SEL = {
   marketUpdatePrice: '0x82367b2d',
   marketGetListings: '0xc4b04518',
   marketFeeBps: '0x24a9d853',
-  marketCawName: '0xb4acc51c', // cawName()
-  marketQCaw: '0xbe5a3af0', // qCaw()
+  marketCawName: '0xaaa8bc6e', // CAW_NAME()
+  marketQCaw: '0x5633e9be', // QCAW()
 } as const;
 
 /**

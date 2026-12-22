@@ -117,7 +117,7 @@ check(
     market.listingIsValid({ tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n, expiresAt: 2000n }, '0x1111111111111111111111111111111111111111', false, 1000) === false &&
     market.listingIsValid({ tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n, expiresAt: 999n }, '0x1111111111111111111111111111111111111111', true, 1000) === false,
 );
-check('marketplace starts unconfigured', config.CAWNAME_MARKETPLACE === '');
+check('marketplace configured to deployed address', config.CAWNAME_MARKETPLACE === '0x54f6b49e74c3AeaD1a00e9c3F0fA5fd14F679BFC');
 check('market selectors pinned', config.SEL.marketBuyWithMaxPriceAndMinDeposit === '0xdc5d6bcf' && config.SEL.marketListingDetails === '0x3b418004' && config.SEL.marketCancelStale === '0xe333b097' && config.SEL.marketUpdatePrice === '0x82367b2d' && config.SEL.marketFeeBps === '0x24a9d853' && !('marketBuy' in config.SEL));
 const marketSrc = readFileSync(new URL('../src/lib/nameMarket.ts', import.meta.url), 'utf8');
 check('allowance reset on any difference incl excess', marketSrc.includes('allow !== expectedPrice'));
@@ -137,7 +137,7 @@ check('ETH-QL1 development entry in drawer', drawer.includes('drawer.ethQl1'));
 check('name market entry in drawer', drawer.includes('drawer.nameMarket'));
 
 const appJson = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
-check('version bumped', appJson.expo.version === '0.7.14' && appJson.expo.android.versionCode === 62);
+check('version bumped', appJson.expo.version === '0.7.15' && appJson.expo.android.versionCode === 63);
 
 const media = require(BUILD + '/lib/mediaApi.js');
 check(
