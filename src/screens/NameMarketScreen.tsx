@@ -228,6 +228,7 @@ export default function NameMarketScreen({
   const runTx = async (
     entry: NameEntry,
     fn: (kind: 'mnemonic' | 'privateKey', secret: string) => Promise<string>,
+    doneNote?: string,
   ) => {
     setBusyId(entry.id.toString());
     setStatus(tr('market.working'));
@@ -240,7 +241,7 @@ export default function NameMarketScreen({
       const sec = app.getSecret();
       if (!sec) throw new Error('no secret');
       await fn(sec.kind, sec.secret);
-      setStatus(tr('market.done'));
+      setStatus(doneNote ?? tr('market.done'));
       detailsWanted.current.delete(entry.id.toString());
       setDetails((prev) => {
         const next = new Map(prev);
@@ -248,6 +249,10 @@ export default function NameMarketScreen({
         return next;
       });
       await reloadListings();
+      // Refresh owned names + selected (acting) name after
+      // buy/sell: a sold acting name falls back to another
+      // owned name; a purchased name does NOT auto-become
+      // active when a saved acting name still exists.
       await app.refreshMyTokens();
       await app.refreshBalances();
     } catch (e) {
@@ -300,7 +305,9 @@ export default function NameMarketScreen({
         '\n' +
         tr('market.expires', {
           date: new Date(Number(expiresAt) * 1000).toLocaleString(),
-        }),
+        }) +
+        '\n\n' +
+        tr('market.adminWarn'),
       [
         { text: tr('common.close'), style: 'cancel' },
         {
@@ -311,8 +318,11 @@ export default function NameMarketScreen({
               return;
             }
             const minDeposit = deposited;
-            runTx(entry, (kind, secret) =>
-              buyName(kind, secret, entry.id, freshPrice, minDeposit),
+            runTx(
+              entry,
+              (kind, secret) =>
+                buyName(kind, secret, entry.id, freshPrice, minDeposit),
+              tr('market.boughtNote'),
             );
           },
         },
@@ -703,6 +713,7 @@ export default function NameMarketScreen({
             <Text style={styles.warn}>
               {tr('market.depositListedWarn')}
             </Text>
+            <Text style={S.small}>{tr('market.adminWarn')}</Text>
             {sheetDeposited !== null &&
             parseAmount(priceText) !== null &&
             (parseAmount(priceText) as bigint) < sheetDeposited ? (
