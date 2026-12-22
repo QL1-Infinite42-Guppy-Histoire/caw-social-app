@@ -137,7 +137,7 @@ check('ETH-QL1 development entry in drawer', drawer.includes('drawer.ethQl1'));
 check('name market entry in drawer', drawer.includes('drawer.nameMarket'));
 
 const appJson = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
-check('version bumped', appJson.expo.version === '0.7.15' && appJson.expo.android.versionCode === 63);
+check('version bumped', appJson.expo.version === '0.7.16' && appJson.expo.android.versionCode === 64);
 
 const media = require(BUILD + '/lib/mediaApi.js');
 check(

@@ -502,8 +502,8 @@ check('reads: mediaFor caches failures only for the negative TTL (v0.7.10)',
   mediaSrc.includes('MEDIA_NEGATIVE_CACHE_MS = 30000') &&
   mediaSrc.includes('entry.negativeUntil = Date.now() + MEDIA_NEGATIVE_CACHE_MS'));
 const appJson = JSON.parse(readFileSync(ROOT + 'app.json', 'utf8'));
-check('app.json: version 0.7.15 / versionCode 63',
-  appJson.expo.version === '0.7.15' && appJson.expo.android.versionCode === 63);
+check('app.json: version 0.7.16 / versionCode 64',
+  appJson.expo.version === '0.7.16' && appJson.expo.android.versionCode === 64);
 
 /* ---- 9. moderation (v0.7.6) ---- */
 const EMPTY = api.MEDIA_EMPTY_SHA256;
