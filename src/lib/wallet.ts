@@ -40,9 +40,18 @@ export interface CreatedWallet {
 }
 
 export function createWallet(): CreatedWallet {
-  const w = HDNodeWallet.createRandom();
-  if (!w.mnemonic) throw new Error('no mnemonic');
-  return { phrase: w.mnemonic.phrase, address: w.address };
+  // Do NOT use HDNodeWallet.createRandom() on React Native: ethers'
+  // browser shim reads globalThis.crypto.getRandomValues, which
+  // Hermes/RN does not provide (and no polyfill is installed), so it
+  // throws UNSUPPORTED_OPERATION and crashes wallet creation in a
+  // release build. Expo Crypto is already a native dependency; use
+  // its synchronous secure random source for the 128-bit entropy,
+  // then let ethers do the standard BIP39/BIP32 derivation.
+  const entropy = Crypto.getRandomBytes(16);
+  if (entropy.length !== 16) throw new Error('secure random unavailable');
+  const mnemonic = Mnemonic.fromEntropy(entropy);
+  const w = HDNodeWallet.fromMnemonic(mnemonic);
+  return { phrase: mnemonic.phrase, address: w.address };
 }
 
 export function normalizePhrase(input: string): string {

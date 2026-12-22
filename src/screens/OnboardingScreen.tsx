@@ -42,6 +42,7 @@ export default function OnboardingScreen() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [importText, setImportText] = useState('');
   const [importErr, setImportErr] = useState('');
+  const [createErr, setCreateErr] = useState('');
   const [method, setMethod] = useState<UnlockMethod>('password');
   const [bioOk, setBioOk] = useState(false);
   const [pw, setPw] = useState('');
@@ -62,9 +63,15 @@ export default function OnboardingScreen() {
   );
 
   const startCreate = () => {
-    const w = createWallet();
-    setPending({ kind: 'mnemonic', secret: w.phrase, address: w.address, phrase: w.phrase });
-    setStep('showWords');
+    setCreateErr('');
+    try {
+      const w = createWallet();
+      setPending({ kind: 'mnemonic', secret: w.phrase, address: w.address, phrase: w.phrase });
+      setStep('showWords');
+    } catch {
+      // Never let a native/random failure crash the release app.
+      setCreateErr(tr('wallet.createFailed'));
+    }
   };
 
   const doImport = () => {
@@ -115,6 +122,8 @@ export default function OnboardingScreen() {
         address: pending.address,
       });
       await app.completeOnboarding();
+    } catch {
+      setPwErr(tr('wallet.createFailed'));
     } finally {
       setBusy(false);
     }
@@ -146,6 +155,7 @@ export default function OnboardingScreen() {
               <Text style={S.bigBtnText}>{tr('wallet.create')}</Text>
             </Pressable>
             <Text style={S.small}>{tr('wallet.createDesc')}</Text>
+            {createErr ? <Text style={S.err}>{createErr}</Text> : null}
             <Pressable style={S.ghostBtn} onPress={() => setStep('import')}>
               <Text style={S.ghostBtnText}>{tr('wallet.import')}</Text>
             </Pressable>

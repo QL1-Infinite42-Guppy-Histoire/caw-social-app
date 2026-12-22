@@ -42,6 +42,7 @@ export default function AddWalletModal({ onClose }: { onClose: () => void }) {
   const [savedChecked, setSavedChecked] = useState(false);
   const [importText, setImportText] = useState('');
   const [importErr, setImportErr] = useState('');
+  const [createErr, setCreateErr] = useState('');
   const [busy, setBusy] = useState(false);
 
   const words = useMemo(
@@ -60,21 +61,29 @@ export default function AddWalletModal({ onClose }: { onClose: () => void }) {
       });
       await app.refreshWalletState();
       onClose();
+    } catch {
+      setCreateErr(tr('wallet.createFailed'));
     } finally {
       setBusy(false);
     }
   };
 
   const startCreate = () => {
-    const w = createWallet();
-    setPending({
-      kind: 'mnemonic',
-      secret: w.phrase,
-      address: w.address,
-      phrase: w.phrase,
-    });
-    setSavedChecked(false);
-    setStep('showWords');
+    setCreateErr('');
+    try {
+      const w = createWallet();
+      setPending({
+        kind: 'mnemonic',
+        secret: w.phrase,
+        address: w.address,
+        phrase: w.phrase,
+      });
+      setSavedChecked(false);
+      setStep('showWords');
+    } catch {
+      // Never let a native/random failure crash the release app.
+      setCreateErr(tr('wallet.createFailed'));
+    }
   };
 
   const doImport = () => {
@@ -121,6 +130,7 @@ export default function AddWalletModal({ onClose }: { onClose: () => void }) {
               <Text style={S.bigBtnText}>{tr('wallet.create')}</Text>
             </Pressable>
             <Text style={S.small}>{tr('wallet.createDesc')}</Text>
+            {createErr ? <Text style={S.err}>{createErr}</Text> : null}
             <Pressable style={S.ghostBtn} onPress={() => setStep('import')}>
               <Text style={S.ghostBtnText}>{tr('wallet.import')}</Text>
             </Pressable>
@@ -143,6 +153,9 @@ export default function AddWalletModal({ onClose }: { onClose: () => void }) {
             <Text style={[S.small, { marginTop: 10 }]}>
               {tr('wallet.address')}: {pending.address}
             </Text>
+            {createErr ? (
+              <Text style={[S.err, { marginTop: 10 }]}>{createErr}</Text>
+            ) : null}
             <Pressable
               style={[S.row, { marginTop: 16, gap: 8 }]}
               onPress={() => setSavedChecked((v) => !v)}

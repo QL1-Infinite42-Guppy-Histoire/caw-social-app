@@ -168,6 +168,7 @@ const EN = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'Make a new wallet',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'Bring in a wallet you already have',
   'wallet.createDesc':
     'You will get a list of secret words. They are the only way back into your wallet — write them down on paper and keep them safe.',
@@ -867,6 +868,7 @@ const JA: Dict = {
   'ownDel.settingsNote': 'この端末で表示を削除した投稿だけが並びます。復元するとこのアプリとWeb版で再び表示されます。モデレーターにも隠されている場合は表示されません。',
 
   'wallet.create': '新しいウォレットを作る',
+  'wallet.createFailed': 'ウォレットを作れませんでした。もう一度試してください。',
   'wallet.import': '持っているウォレットを取り込む',
   'wallet.createDesc':
     '秘密の言葉の一覧が表示されます。ウォレットに戻る唯一の手がかりです。紙に書いて大切に保管してください。',
@@ -1560,6 +1562,7 @@ const ZH: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': '新建一个钱包',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': '导入已有的钱包',
   'wallet.createDesc':
     '接下来会显示一组秘密词语。这是回到钱包的唯一办法 — 请写在纸上，好好保管。',
@@ -2250,6 +2253,7 @@ const KO: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': '새 지갑 만들기',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': '가지고 있는 지갑 가져오기',
   'wallet.createDesc':
     '비밀 단어 목록이 표시됩니다. 지갑으로 돌아올 수 있는 유일한 방법입니다. 종이에 적어서 잘 보관하세요.',
@@ -2943,6 +2947,7 @@ const ES: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'Crear una billetera nueva',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'Traer una billetera que ya tienes',
   'wallet.createDesc':
     'Verás una lista de palabras secretas. Son la única forma de volver a tu billetera: escríbelas en papel y guárdalas bien.',
@@ -3638,6 +3643,7 @@ const TR = {
   'ownDel.settingsEmpty': 'No posts deleted on this device.',
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
   'wallet.create': 'Yeni bir cüzdan yap',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'Zaten sahip olduğun bir cüzdanı getir',
   'wallet.createDesc': 'Gizli kelimelerin bir listesini alacaksın. Bunlar cüzdanına geri girmenin tek yoludur — bir kağıda yaz ve güvenli bir yerde sakla.',
   'wallet.importDesc': 'Kullanmak istediğin cüzdanın gizli kelimelerini (veya özel anahtarını) yaz. Bunlar bu telefondan asla çıkmaz.',
@@ -4307,6 +4313,7 @@ const FA = {
   'ownDel.settingsEmpty': 'No posts deleted on this device.',
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
   'wallet.create': 'ساختن یک کیف پول جدید',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'آوردن کیف پولی که از قبل داری',
   'wallet.createDesc': 'فهرستی از کلمات مخفی به تو داده می‌شود. این‌ها تنها راه برگشت به کیف پولت هستند — روی کاغذ بنویس و در جای امنی نگه دار.',
   'wallet.importDesc': 'کلمات مخفی (یا کلید خصوصی) کیف پولی را که می‌خواهی استفاده کنی بنویس. این‌ها هرگز از این تلفن بیرون نمی‌روند.',
@@ -4908,6 +4915,7 @@ const ID: Dict = {
   'nav.myNames': "Nama saya",
   'nav.settings': "Pengaturan",
   'wallet.create': "Buat dompet baru",
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'nav.search': 'Cari',
   'nav.profile': 'Profil',
   'drawer.nameMarket': 'CAWname search & market',
@@ -5576,6 +5584,7 @@ const VI: Dict = {
   'nav.myNames': "Tên của tôi",
   'nav.settings': "Cài đặt",
   'wallet.create': "Tạo ví mới",
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'nav.search': 'Tìm kiếm',
   'nav.profile': 'Hồ sơ',
   'drawer.nameMarket': 'CAWname search & market',
@@ -6244,6 +6253,7 @@ const PT: Dict = {
   'nav.myNames': "Meus nomes",
   'nav.settings': "Ajustes",
   'wallet.create': "Criar uma carteira nova",
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'nav.search': 'Pesquisar',
   'nav.profile': 'Perfil',
   'drawer.nameMarket': 'CAWname search & market',
@@ -6912,6 +6922,7 @@ const NL: Dict = {
   'nav.myNames': "Mijn namen",
   'nav.settings': "Instellingen",
   'wallet.create': "Maak een nieuwe wallet",
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'nav.search': 'Zoeken',
   'nav.profile': 'Profiel',
   'drawer.nameMarket': 'CAWname search & market',
@@ -7580,6 +7591,7 @@ const HI: Dict = {
   'nav.myNames': "मेरे नाम",
   'nav.settings': "सेटिंग्स",
   'wallet.create': "नया वॉलेट बनाएँ",
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'nav.search': 'खोजें',
   'nav.profile': 'प्रोफ़ाइल',
   'drawer.nameMarket': 'CAWname search & market',
@@ -8248,6 +8260,7 @@ const FR: Dict = {
   'nav.myNames': "Mes noms",
   'nav.settings': "Réglages",
   'wallet.create': "Créer un nouveau portefeuille",
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'nav.search': 'Rechercher',
   'nav.profile': 'Profil',
   'drawer.nameMarket': 'CAWname search & market',
@@ -8986,6 +8999,7 @@ const TH: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'สร้างกระเป๋าใหม่',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'นำเข้ากระเป๋าที่มีอยู่',
   'wallet.createDesc': 'คุณจะได้รับชุดคำลับ ซึ่งเป็นทางเดียวที่จะกลับเข้ากระเป๋าของคุณ — จดลงกระดาษและเก็บไว้ให้ปลอดภัย',
   'wallet.importDesc': 'พิมพ์คำลับ (หรือคีย์ส่วนตัว) ของกระเป๋าที่ต้องการใช้ มันจะไม่ออกจากโทรศัพท์เครื่องนี้เลย',
@@ -9689,6 +9703,7 @@ const IT: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'Crea un nuovo portafoglio',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'Importa un portafoglio che hai già',
   'wallet.createDesc': 'Riceverai un elenco di parole segrete. Sono l’unico modo per tornare nel tuo portafoglio — scrivile su carta e conservale al sicuro.',
   'wallet.importDesc': 'Scrivi le parole segrete (o una chiave privata) del portafoglio che vuoi usare. Non lasciano mai questo telefono.',
@@ -10392,6 +10407,7 @@ const PL: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'Zrób nowy portfel',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'Przenieś portfel, który już masz',
   'wallet.createDesc': 'Dostaniesz listę tajnych słów. To jedyna droga powrotu do twojego portfela — zapisz je na papierze i trzymaj w bezpiecznym miejscu.',
   'wallet.importDesc': 'Wpisz tajne słowa (lub klucz prywatny) portfela, którego chcesz używać. Nigdy nie opuszczają tego telefonu.',
@@ -11095,6 +11111,7 @@ const UK: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'Створити новий гаманець',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'Принести гаманець, який уже маєш',
   'wallet.createDesc': 'Ти отримаєш список таємних слів. Це єдиний шлях назад у твій гаманець — запиши їх на папері й тримай у безпеці.',
   'wallet.importDesc': 'Введи таємні слова (або приватний ключ) гаманця, який хочеш використовувати. Вони ніколи не залишають цей телефон.',
@@ -11798,6 +11815,7 @@ const DE: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'Neues Wallet erstellen',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'Ein Wallet mitbringen, das du schon hast',
   'wallet.createDesc': 'Du bekommst eine Liste geheimer Wörter. Sie sind der einzige Weg zurück in dein Wallet — schreibe sie auf Papier und bewahre sie sicher auf.',
   'wallet.importDesc': 'Gib die geheimen Wörter (oder einen privaten Schlüssel) des Wallets ein, das du nutzen willst. Sie verlassen dieses Telefon nie.',
@@ -12501,6 +12519,7 @@ const RU: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'Сделать новый кошелёк',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'Принести кошелёк, который у тебя уже есть',
   'wallet.createDesc': 'Ты получишь список секретных слов. Это единственный путь обратно в твой кошелёк — запиши их на бумаге и храни в безопасности.',
   'wallet.importDesc': 'Введи секретные слова (или приватный ключ) кошелька, который хочешь использовать. Они никогда не покидают этот телефон.',
@@ -13204,6 +13223,7 @@ const AR: Dict = {
   'ownDel.settingsNote': 'Only posts deleted from display on this device are listed here. Restoring shows the post again in this app and the web viewer, unless a moderator has also hidden it.',
 
   'wallet.create': 'اصنع محفظة جديدة',
+  'wallet.createFailed': 'Could not create a wallet. Please try again.',
   'wallet.import': 'أحضر محفظة لديك بالفعل',
   'wallet.createDesc': 'ستحصل على قائمة كلمات سرية. إنها الطريق الوحيد للعودة إلى محفظتك — اكتبها على ورق واحفظها بأمان.',
   'wallet.importDesc': 'اكتب الكلمات السرية (أو مفتاحًا خاصًا) للمحفظة التي تريد استخدامها. إنها لا تغادر هذا الهاتف أبدًا.',
