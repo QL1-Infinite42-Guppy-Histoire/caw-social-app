@@ -28,12 +28,16 @@ import type {
 } from '../lib/mediaApi';
 import {
   applyMediaUnhidden,
+  forgetOwnDeletedPost,
+  loadOwnDeletedPosts,
   applyPostHidden,
   applySanctionLocal,
   applyUnsanctionLocal,
   modErrorText,
   refreshModeration,
   runAdminOp,
+  runOwnPostOp,
+  type OwnDeletedPost,
   useModeration,
 } from '../lib/moderation';
 import AddWalletModal from './AddWalletModal';
@@ -77,6 +81,44 @@ export default function SettingsScreen() {
     entry: HiddenMediaEntry;
     verb: 'unhide' | 'delete';
   } | null>(null);
+  const [ownDeleted, setOwnDeleted] = useState<OwnDeletedPost[]>([]);
+  const [ownRestorePending, setOwnRestorePending] =
+    useState<OwnDeletedPost | null>(null);
+  const [ownDelNote, setOwnDelNote] = useState('');
+  useEffect(() => {
+    let live = true;
+    loadOwnDeletedPosts().then((list) => {
+      if (live) setOwnDeleted(list);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const doRestoreOwn = async () => {
+    const e = ownRestorePending;
+    if (!e) return;
+    setModBusy(true);
+    try {
+      await runOwnPostOp(app.getSecret(), {
+        action: 'restore-own',
+        nameId: e.nameId,
+        cawId: e.cawId,
+        txHash: e.txHash,
+      });
+      await forgetOwnDeletedPost(e.cawId);
+      setOwnDeleted((cur) =>
+        cur.filter((x) => x.cawId.toLowerCase() !== e.cawId.toLowerCase()),
+      );
+      applyPostHidden(e.cawId, false);
+      setOwnDelNote(tr('ownDel.restored'));
+      await afterModOp();
+    } catch {
+      setOwnDelNote(tr('ownDel.fail'));
+    } finally {
+      setModBusy(false);
+      setOwnRestorePending(null);
+    }
+  };
   const [adminNames, setAdminNames] = useState<
     Record<string, string | null>
   >({});
@@ -496,6 +538,41 @@ export default function SettingsScreen() {
         <Text style={S.darkBtnText}>{tr('settings.lockNow')}</Text>
       </Pressable>
 
+      {/* author display-deleted posts (this device) */}
+      <Text style={[S.h2, { marginTop: 26 }]}>
+        {tr('ownDel.settingsTitle')}
+      </Text>
+      <View style={S.cardBox}>
+        <Text style={S.small}>{tr('ownDel.settingsNote')}</Text>
+        {ownDeleted.length === 0 ? (
+          <Text style={[S.small, { marginTop: 6 }]}>
+            {tr('ownDel.settingsEmpty')}
+          </Text>
+        ) : (
+          ownDeleted.map((e) => (
+            <View key={e.cawId} style={styles.modRow}>
+              <Text
+                style={[S.body, { flex: 1 }, LTR_TEXT]}
+                numberOfLines={1}
+              >
+                {'#' + e.nameId + ' · ' + shortCawId(e.cawId)}
+              </Text>
+              <Pressable
+                onPress={() => setOwnRestorePending(e)}
+                hitSlop={6}
+              >
+                <Text style={styles.modBtnText}>
+                  {tr('ownDel.restoreBtn')}
+                </Text>
+              </Pressable>
+            </View>
+          ))
+        )}
+        {ownDelNote ? (
+          <Text style={[S.small, { marginTop: 8 }]}>{ownDelNote}</Text>
+        ) : null}
+      </View>
+
       {/* moderation (v0.7.6 — admins only) */}
       {mod.isAdmin ? (
         <>
@@ -784,6 +861,18 @@ export default function SettingsScreen() {
           if (!deletingOne) setDeleteOne(null);
         }}
         busy={deletingOne}
+      />
+      <ConfirmSheet
+        visible={!!ownRestorePending}
+        title={tr('ownDel.restoreTitle')}
+        body={tr('ownDel.restoreBody')}
+        confirmLabel={tr('ownDel.restoreBtn')}
+        cancelLabel={tr('settings.cancel')}
+        onConfirm={doRestoreOwn}
+        onCancel={() => {
+          if (!modBusy) setOwnRestorePending(null);
+        }}
+        busy={modBusy}
       />
       <ConfirmSheet
         visible={!!unhidePostId}

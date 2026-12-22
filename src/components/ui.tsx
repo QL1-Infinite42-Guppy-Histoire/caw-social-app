@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Linking,
   Modal,
@@ -71,10 +72,19 @@ import {
   attachmentLookup,
   hashFromMediaUrl,
   mediaFor,
+  mediaErrorDetail,
   type PostAttachment,
   type SanctionEntry,
 } from '../lib/mediaApi';
 import type { TimelineItem } from '../lib/cawApi';
+import { useApp } from '../context/AppContext';
+import {
+  applyPostHidden,
+  forgetOwnDeletedPost,
+  recordOwnDeletedPost,
+  refreshModeration,
+  runOwnPostOp,
+} from '../lib/moderation';
 import type { ProfileCustom } from '../lib/profileCustom';
 
 export const HAIRLINE = '#eff3f4';
@@ -1747,6 +1757,67 @@ function PostCardBase({
   const ownSanction = modSanctionFor
     ? modSanctionFor(item.senderId)
     : null;
+  /* Author display-deletion: only a type-0 post whose sender
+   * name is in this wallet. The server re-verifies owner,
+   * author and tx; this gate only decides visibility. */
+  const app = useApp();
+  const [ownDelBusy, setOwnDelBusy] = useState(false);
+  const isOwnPost =
+    item.type === 0 &&
+    app.myTokens.some((t) => t.id === item.senderId);
+  const confirmOwnPostOp = (action: 'delete-own' | 'restore-own') => {
+    const del = action === 'delete-own';
+    Alert.alert(
+      tr(del ? 'ownDel.title' : 'ownDel.restoreTitle'),
+      tr(del ? 'ownDel.body' : 'ownDel.restoreBody'),
+      [
+        { text: tr('settings.cancel'), style: 'cancel' },
+        {
+          text: tr(del ? 'ownDel.confirm' : 'ownDel.restoreBtn'),
+          style: del ? 'destructive' : 'default',
+          onPress: () => {
+            void (async () => {
+              setOwnDelBusy(true);
+              try {
+                await runOwnPostOp(app.getSecret(), {
+                  action,
+                  nameId: item.senderId.toString(),
+                  cawId: item.cawId,
+                  txHash: item.hash,
+                });
+                if (del) {
+                  await recordOwnDeletedPost({
+                    nameId: item.senderId.toString(),
+                    cawId: item.cawId,
+                    txHash: item.hash,
+                  });
+                  applyPostHidden(item.cawId, true);
+                } else {
+                  await forgetOwnDeletedPost(item.cawId);
+                  applyPostHidden(item.cawId, false);
+                }
+                await refreshModeration(
+                  app.address,
+                  app.getSecret(),
+                ).catch(() => {});
+                if (del) applyPostHidden(item.cawId, true);
+                Alert.alert(
+                  tr(del ? 'ownDel.done' : 'ownDel.restored'),
+                );
+              } catch (e) {
+                Alert.alert(
+                  tr('ownDel.fail'),
+                  mediaErrorDetail(e),
+                );
+              } finally {
+                setOwnDelBusy(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
   const hiddenAttHashes =
     modAdmin && modHiddenAttFor ? modHiddenAttFor(item.cawId) : [];
   const visibleAttachments = hiddenAttHashes.length
@@ -2123,6 +2194,30 @@ function PostCardBase({
             >
               <Text style={[S.tiny, { color: ACCENT }]}>
                 {tr('tl.viewTx')} ↗
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {isOwnPost ? (
+          <View style={[S.row, { marginTop: 6 }]}>
+            <Pressable
+              disabled={ownDelBusy}
+              onPress={() =>
+                confirmOwnPostOp(
+                  ownHidden ? 'restore-own' : 'delete-own',
+                )
+              }
+              hitSlop={6}
+            >
+              <Text
+                style={[
+                  postStyles.modBtnText,
+                  ownDelBusy && S.disabled,
+                ]}
+              >
+                {ownHidden
+                  ? tr('ownDel.restoreBtn')
+                  : tr('ownDel.btn')}
               </Text>
             </Pressable>
           </View>

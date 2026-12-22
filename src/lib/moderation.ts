@@ -20,6 +20,7 @@
  * quietly — a down media server changes nothing on screen
  * and keeps the last good snapshot.
  */
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useState } from 'react';
 import type { Wallet } from 'ethers';
 
@@ -32,11 +33,13 @@ import {
   fetchHiddenPosts,
   fetchSanctions,
   listHiddenMedia,
+  ownPostOp,
   type AdminEntry,
   type AdminOpFields,
   type AdminRole,
   type HiddenMediaEntry,
   type MediaKind,
+  type OwnPostAction,
   type SanctionEntry,
 } from './mediaApi';
 import { signerFor } from './wallet';
@@ -278,6 +281,75 @@ export async function runAdminOp(
   if (!secret) throw new MediaApiError(401, 'locked');
   const signer: Wallet = signerFor(secret.kind, secret.secret);
   return adminOp(signer, fields);
+}
+
+/** Run one author display-delete / restore op. */
+export async function runOwnPostOp(
+secret: WalletSecretLike | null,
+  fields: {
+    action: OwnPostAction;
+    nameId: string;
+    cawId: string;
+    txHash: string;
+  },
+): Promise<Record<string, unknown>> {
+  if (!secret) throw new MediaApiError(401, 'locked');
+  return ownPostOp(signerFor(secret.kind, secret.secret), fields);
+}
+
+/* Author-deleted posts deleted ON THIS DEVICE. The server's
+ * hidden-post list is just cawIds (union of admin-hidden and
+ * author-deleted) and cannot tell the app the name/tx a
+ * restore signature needs, so the app keeps those three
+ * public identifiers locally to offer restore in Settings.
+ * No secret is stored. */
+export interface OwnDeletedPost {
+  nameId: string;
+  cawId: string;
+  txHash: string;
+  ts: number;
+}
+
+const OWN_DELETED_KEY = 'caw.ownDeletedPosts.v1';
+
+export async function loadOwnDeletedPosts(): Promise<OwnDeletedPost[]> {
+  try {
+    const raw = await AsyncStorage.getItem(OWN_DELETED_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(arr)) return [];
+    return arr.filter(
+      (e): e is OwnDeletedPost =>
+        !!e &&
+        typeof e.nameId === 'string' &&
+        typeof e.cawId === 'string' &&
+        typeof e.txHash === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function recordOwnDeletedPost(
+  entry: Omit<OwnDeletedPost, 'ts'>,
+): Promise<void> {
+  const cur = await loadOwnDeletedPosts();
+  const key = entry.cawId.toLowerCase();
+  const next = [
+    { ...entry, cawId: key, txHash: entry.txHash.toLowerCase(), ts: Date.now() },
+    ...cur.filter((e) => e.cawId.toLowerCase() !== key),
+  ].slice(0, 200);
+  await AsyncStorage.setItem(OWN_DELETED_KEY, JSON.stringify(next)).catch(
+    () => {},
+  );
+}
+
+export async function forgetOwnDeletedPost(cawId: string): Promise<void> {
+  const cur = await loadOwnDeletedPosts();
+  const key = cawId.toLowerCase();
+  await AsyncStorage.setItem(
+    OWN_DELETED_KEY,
+    JSON.stringify(cur.filter((e) => e.cawId.toLowerCase() !== key)),
+  ).catch(() => {});
 }
 
 /** The display text for a failed admin op — the mapped,

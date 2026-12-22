@@ -1,0 +1,662 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Avatar, S } from '../components/ui';
+import { ACCENT } from '../config';
+import { useApp } from '../context/AppContext';
+import { tr } from '../i18n';
+import { fmtAmount, parseAmount } from '../lib/cawCore';
+import {
+  directoryEntries,
+  directoryStatus,
+  ensureDirectory,
+  type NameEntry,
+} from '../lib/nameDirectory';
+import {
+  buyName,
+  cancelListing,
+  fetchListings,
+  fetchNameDetails,
+  filterNames,
+  listName,
+  marketConfigured,
+  type MarketListing,
+  type NameDetail,
+  type NameScope,
+  type NameSort,
+} from '../lib/nameMarket';
+import { backArrow } from '../lib/rtl';
+
+const PAGE = 80;
+const shortAddr = (a: string) =>
+  a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : a;
+
+export function EthQl1DevModal({
+  visible,
+  onClose,
+}: {
+  visible: boolean;
+  onClose: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <View style={[S.screen, { paddingTop: insets.top }]}>
+        <View style={styles.head}>
+          <Pressable onPress={onClose} hitSlop={8}>
+            <Text style={styles.back}>
+              {backArrow()} {tr('common.back')}
+            </Text>
+          </Pressable>
+          <Text style={styles.title}>{tr('bridge.devTitle')}</Text>
+          <View style={{ width: 64 }} />
+        </View>
+        <View style={styles.notice}>
+          <Text style={styles.noticeTitle}>{tr('drawer.ethQl1')}</Text>
+          <Text style={S.body}>{tr('bridge.devBody')}</Text>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+export function NameMarketModal({
+  visible,
+  onClose,
+}: {
+  visible: boolean;
+  onClose: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  if (!visible) return null;
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <View style={[S.screen, { paddingTop: insets.top }]}>
+        <NameMarketScreen onClose={onClose} />
+      </View>
+    </Modal>
+  );
+}
+
+function Chip({
+  label,
+  on,
+  onPress,
+}: {
+  label: string;
+  on: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={[styles.chip, on && styles.chipOn]}
+      accessibilityRole="button"
+      accessibilityState={{ selected: on }}
+    >
+      <Text style={[styles.chipText, on && styles.chipTextOn]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export default function NameMarketScreen({
+  onClose,
+}: {
+  onClose: () => void;
+}) {
+  const app = useApp();
+  const [entries, setEntries] = useState<NameEntry[]>(() =>
+    directoryEntries(),
+  );
+  const [progress, setProgress] = useState(directoryStatus());
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [query, setQuery] = useState('');
+  const [length, setLength] = useState(0);
+  const [scope, setScope] = useState<NameScope>('all');
+  const [sort, setSort] = useState<NameSort>('default');
+  const [visibleCount, setVisibleCount] = useState(PAGE);
+  const [listings, setListings] = useState<Map<string, MarketListing>>(
+    new Map(),
+  );
+  const [details, setDetails] = useState<Map<string, NameDetail>>(new Map());
+  const [status, setStatus] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [listTarget, setListTarget] = useState<NameEntry | null>(null);
+  const [priceText, setPriceText] = useState('');
+  const detailsWanted = useRef<Set<string>>(new Set());
+
+  const myIds = useMemo(
+    () => new Set(app.myTokens.map((t) => t.id.toString())),
+    [app.myTokens],
+  );
+
+  const reloadListings = useCallback(async () => {
+    try {
+      setListings(await fetchListings());
+    } catch {
+      /* keep the last known listings; actions re-read fresh */
+    }
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    ensureDirectory((p) => {
+      if (!live) return;
+      setProgress({ ...p, ready: p.done > 0 });
+      setEntries(directoryEntries());
+    })
+      .then(() => {
+        if (live) setEntries(directoryEntries());
+      })
+      .catch(() => {
+        if (live && directoryStatus().done === 0) setLoadFailed(true);
+      });
+    reloadListings();
+    return () => {
+      live = false;
+    };
+  }, [reloadListings]);
+
+  useEffect(() => {
+    setVisibleCount(PAGE);
+  }, [query, length, scope, sort]);
+
+  const filtered = useMemo(
+    () => filterNames(entries, listings, myIds, { query, length, scope, sort }),
+    [entries, listings, myIds, query, length, scope, sort],
+  );
+  const shown = filtered.slice(0, visibleCount);
+
+  // Owner/deposit details only for shown rows, batched.
+  useEffect(() => {
+    const missing = shown
+      .map((e) => e.id)
+      .filter(
+        (id) =>
+          !details.has(id.toString()) &&
+          !detailsWanted.current.has(id.toString()),
+      );
+    if (missing.length === 0) return;
+    missing.forEach((id) => detailsWanted.current.add(id.toString()));
+    let live = true;
+    fetchNameDetails(missing)
+      .then((got) => {
+        if (!live) return;
+        setDetails((prev) => {
+          const next = new Map(prev);
+          got.forEach((v, k) => next.set(k, v));
+          return next;
+        });
+      })
+      .catch(() => {
+        missing.forEach((id) => detailsWanted.current.delete(id.toString()));
+      });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown.map((e) => e.id.toString()).join(',')]);
+
+  const runTx = async (
+    entry: NameEntry,
+    fn: (kind: 'mnemonic' | 'privateKey', secret: string) => Promise<string>,
+  ) => {
+    setBusyId(entry.id.toString());
+    setStatus(tr('market.working'));
+    try {
+      const ok = await app.requireAuth();
+      if (!ok) {
+        setStatus(null);
+        return;
+      }
+      const sec = app.getSecret();
+      if (!sec) throw new Error('no secret');
+      await fn(sec.kind, sec.secret);
+      setStatus(tr('market.done'));
+      detailsWanted.current.delete(entry.id.toString());
+      setDetails((prev) => {
+        const next = new Map(prev);
+        next.delete(entry.id.toString());
+        return next;
+      });
+      await reloadListings();
+      await app.refreshMyTokens();
+      await app.refreshBalances();
+    } catch (e) {
+      setStatus(
+        e instanceof Error && e.message === 'listing-changed'
+          ? tr('market.changed')
+          : tr('market.failed'),
+      );
+      reloadListings();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmBuy = (entry: NameEntry, listing: MarketListing) => {
+    Alert.alert(
+      tr('market.buyTitle', { name: entry.name }),
+      tr('market.buyBody', { amount: fmtAmount(listing.price) }),
+      [
+        { text: tr('common.close'), style: 'cancel' },
+        {
+          text: tr('market.buy'),
+          onPress: () =>
+            runTx(entry, (kind, secret) =>
+              buyName(kind, secret, entry.id, listing.price),
+            ),
+        },
+      ],
+    );
+  };
+
+  const confirmCancel = (entry: NameEntry) => {
+    Alert.alert(tr('market.cancelTitle', { name: entry.name }), '', [
+      { text: tr('common.close'), style: 'cancel' },
+      {
+        text: tr('market.cancel'),
+        style: 'destructive',
+        onPress: () =>
+          runTx(entry, (kind, secret) =>
+            cancelListing(kind, secret, entry.id),
+          ),
+      },
+    ]);
+  };
+
+  const submitList = () => {
+    if (!listTarget) return;
+    const price = parseAmount(priceText);
+    if (price === null || price <= 0n) {
+      setStatus(tr('market.badPrice'));
+      return;
+    }
+    const entry = listTarget;
+    setListTarget(null);
+    setPriceText('');
+    runTx(entry, (kind, secret) => listName(kind, secret, entry.id, price));
+  };
+
+  const loading = progress.total > progress.done;
+  const configured = marketConfigured();
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.head}>
+        <Pressable onPress={onClose} hitSlop={8}>
+          <Text style={styles.back}>
+            {backArrow()} {tr('common.back')}
+          </Text>
+        </Pressable>
+        <Text style={styles.title} numberOfLines={1}>
+          {tr('market.title')}
+        </Text>
+        <Pressable
+          onPress={() => {
+            setEntries(directoryEntries());
+            reloadListings();
+          }}
+          hitSlop={8}
+        >
+          <Text style={styles.back}>{tr('market.refresh')}</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.controls}>
+        {!configured ? (
+          <Text style={styles.pending}>{tr('market.pending')}</Text>
+        ) : null}
+        <Text style={S.small}>{tr('market.feeFree')}</Text>
+        <TextInput
+          style={styles.search}
+          value={query}
+          onChangeText={setQuery}
+          placeholder={tr('market.searchPh')}
+          placeholderTextColor="#536471"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="off"
+          returnKeyType="search"
+        />
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View style={styles.chipRow}>
+            <Chip
+              label={tr('market.allLengths')}
+              on={length === 0}
+              onPress={() => setLength(0)}
+            />
+            {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+              <Chip
+                key={n}
+                label={tr('market.len', { n: String(n) })}
+                on={length === n}
+                onPress={() => setLength(n)}
+              />
+            ))}
+            <Chip
+              label={tr('market.len8')}
+              on={length === 8}
+              onPress={() => setLength(8)}
+            />
+          </View>
+        </ScrollView>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View style={styles.chipRow}>
+            <Chip
+              label={tr('market.scopeAll')}
+              on={scope === 'all'}
+              onPress={() => setScope('all')}
+            />
+            <Chip
+              label={tr('market.scopeListed')}
+              on={scope === 'listed'}
+              onPress={() => setScope('listed')}
+            />
+            <Chip
+              label={tr('market.scopeMine')}
+              on={scope === 'mine'}
+              onPress={() => setScope('mine')}
+            />
+            <View style={styles.sep} />
+            {(
+              [
+                ['default', 'market.sortDefault'],
+                ['alpha', 'market.sortAlpha'],
+                ['length', 'market.sortLength'],
+                ['newest', 'market.sortNewest'],
+                ['priceAsc', 'market.sortPriceAsc'],
+                ['priceDesc', 'market.sortPriceDesc'],
+              ] as [NameSort, Parameters<typeof tr>[0]][]
+            ).map(([key, label]) => (
+              <Chip
+                key={key}
+                label={tr(label)}
+                on={sort === key}
+                onPress={() => setSort(key)}
+              />
+            ))}
+          </View>
+        </ScrollView>
+        <Text style={S.tiny}>
+          {tr('market.count', { n: String(filtered.length) })}
+          {loading
+            ? ' · ' +
+              tr('market.loadingNames', {
+                done: String(progress.done),
+                total: String(progress.total),
+              })
+            : ''}
+        </Text>
+        {status ? <Text style={styles.status}>{status}</Text> : null}
+      </View>
+
+      {loadFailed ? (
+        <View style={styles.center}>
+          <Text style={S.err}>{tr('market.loadFail')}</Text>
+        </View>
+      ) : (
+        <FlatList
+          data={shown}
+          keyExtractor={(e) => e.id.toString()}
+          keyboardShouldPersistTaps="handled"
+          windowSize={7}
+          maxToRenderPerBatch={16}
+          initialNumToRender={20}
+          onEndReachedThreshold={0.4}
+          onEndReached={() =>
+            setVisibleCount((c) => Math.min(c + PAGE, filtered.length))
+          }
+          ListEmptyComponent={
+            loading ? (
+              <View style={styles.center}>
+                <ActivityIndicator color={ACCENT} />
+              </View>
+            ) : (
+              <View style={styles.center}>
+                <Text style={S.small}>{tr('market.empty')}</Text>
+              </View>
+            )
+          }
+          renderItem={({ item }) => {
+            const listing = listings.get(item.id.toString());
+            const detail = details.get(item.id.toString());
+            const mine = myIds.has(item.id.toString());
+            const busy = busyId === item.id.toString();
+            return (
+              <View style={styles.row}>
+                <Pressable
+                  style={styles.rowMain}
+                  onPress={() => {
+                    onClose();
+                    app.openProfile(item.name);
+                  }}
+                >
+                  <Avatar nameId={item.id} size={44} />
+                  <View style={{ marginStart: 10, flex: 1 }}>
+                    <Text style={styles.name} numberOfLines={1}>
+                      @{item.name}
+                    </Text>
+                    <Text style={S.tiny} numberOfLines={2}>
+                      #{item.id.toString()} ·{' '}
+                      {tr('market.len', { n: String(item.name.length) })}
+                      {detail?.owner
+                        ? ' · ' +
+                          tr('market.owner', {
+                            addr: shortAddr(detail.owner),
+                          })
+                        : ''}
+                      {detail?.deposited !== null &&
+                      detail?.deposited !== undefined
+                        ? '\n' +
+                          tr('market.deposited', {
+                            amount: fmtAmount(detail.deposited),
+                          })
+                        : ''}
+                    </Text>
+                    {listing ? (
+                      <Text style={styles.price}>
+                        {tr('market.price', {
+                          amount: fmtAmount(listing.price),
+                        })}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+                {configured && !busy ? (
+                  listing ? (
+                    mine ? (
+                      <Pressable
+                        style={styles.actionBtn}
+                        onPress={() => confirmCancel(item)}
+                      >
+                        <Text style={styles.actionText}>
+                          {tr('market.cancel')}
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <Pressable
+                        style={[styles.actionBtn, styles.buyBtn]}
+                        onPress={() => confirmBuy(item, listing)}
+                      >
+                        <Text style={[styles.actionText, styles.buyText]}>
+                          {tr('market.buy')}
+                        </Text>
+                      </Pressable>
+                    )
+                  ) : mine ? (
+                    <Pressable
+                      style={styles.actionBtn}
+                      onPress={() => {
+                        setListTarget(item);
+                        setPriceText('');
+                      }}
+                    >
+                      <Text style={styles.actionText}>
+                        {tr('market.list')}
+                      </Text>
+                    </Pressable>
+                  ) : null
+                ) : busy ? (
+                  <ActivityIndicator color={ACCENT} size="small" />
+                ) : null}
+              </View>
+            );
+          }}
+        />
+      )}
+
+      <Modal
+        visible={listTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setListTarget(null)}
+      >
+        <View style={styles.sheetWrap}>
+          <View style={styles.sheet}>
+            <Text style={styles.sheetTitle}>
+              {listTarget
+                ? tr('market.listTitle', { name: listTarget.name })
+                : ''}
+            </Text>
+            <Text style={S.small}>{tr('market.priceLabel')}</Text>
+            <TextInput
+              style={styles.priceInput}
+              value={priceText}
+              onChangeText={setPriceText}
+              keyboardType="decimal-pad"
+              placeholder="0"
+              placeholderTextColor="#536471"
+              autoFocus
+            />
+            <Text style={styles.warn}>{tr('market.depositWarn')}</Text>
+            <Pressable style={S.bigBtn} onPress={submitList}>
+              <Text style={S.bigBtnText}>{tr('market.list')}</Text>
+            </Pressable>
+            <Pressable
+              style={[S.ghostBtn, { marginTop: 10 }]}
+              onPress={() => setListTarget(null)}
+            >
+              <Text style={S.ghostBtnText}>{tr('common.close')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  head: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eff3f4',
+  },
+  back: { fontSize: 15, color: ACCENT, fontWeight: '600' },
+  title: { flex: 1, textAlign: 'center', fontSize: 17, fontWeight: '800', color: '#0f1419' },
+  controls: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 8,
+    gap: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eff3f4',
+  },
+  pending: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#7a4a00',
+    backgroundColor: '#fff4d6',
+    borderRadius: 10,
+    padding: 10,
+    overflow: 'hidden',
+  },
+  search: {
+    backgroundColor: '#eff3f4',
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    minHeight: 42,
+    fontSize: 15,
+    color: '#0f1419',
+  },
+  chipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingEnd: 8 },
+  chip: {
+    borderWidth: 1,
+    borderColor: '#cfd9de',
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    backgroundColor: '#fff',
+  },
+  chipOn: { backgroundColor: '#0f1419', borderColor: '#0f1419' },
+  chipText: { fontSize: 13, fontWeight: '600', color: '#0f1419' },
+  chipTextOn: { color: '#fff' },
+  sep: { width: 1, height: 20, backgroundColor: '#cfd9de', marginHorizontal: 4 },
+  status: { fontSize: 13, color: '#536471' },
+  center: { padding: 32, alignItems: 'center' },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eff3f4',
+    backgroundColor: '#fff',
+  },
+  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  name: { fontSize: 15, fontWeight: '700', color: '#0f1419' },
+  price: { fontSize: 14, fontWeight: '800', color: ACCENT, marginTop: 2 },
+  actionBtn: {
+    borderWidth: 1,
+    borderColor: '#cfd9de',
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    marginStart: 10,
+  },
+  buyBtn: { backgroundColor: ACCENT, borderColor: ACCENT },
+  actionText: { fontSize: 13, fontWeight: '700', color: '#0f1419' },
+  buyText: { color: '#fff' },
+  notice: { margin: 16, padding: 16, borderRadius: 14, backgroundColor: '#fff4d6', gap: 8 },
+  noticeTitle: { fontSize: 17, fontWeight: '800', color: '#0f1419' },
+  sheetWrap: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    backgroundColor: '#fff',
+    borderTopStartRadius: 18,
+    borderTopEndRadius: 18,
+    padding: 20,
+    gap: 10,
+  },
+  sheetTitle: { fontSize: 18, fontWeight: '800', color: '#0f1419' },
+  priceInput: {
+    borderWidth: 1,
+    borderColor: '#cfd9de',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    minHeight: 48,
+    fontSize: 17,
+    color: '#0f1419',
+  },
+  warn: { fontSize: 13, lineHeight: 18, color: '#b3261e' },
+});

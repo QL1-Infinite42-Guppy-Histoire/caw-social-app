@@ -4,6 +4,7 @@ import {
   I18nManager,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -30,6 +31,10 @@ import { followListsOf, subscribeFollowIndex } from '../lib/followIndex';
 import BookmarksScreen from '../screens/BookmarksScreen';
 import { HuntersSwapModal } from '../screens/HuntersSwapScreen';
 import { BurnHawkModal } from '../screens/BurnHawkScreen';
+import {
+  EthQl1DevModal,
+  NameMarketModal,
+} from '../screens/NameMarketScreen';
 
 /**
  * The X-style left drawer (v0.6.2, user instruction
@@ -102,6 +107,8 @@ export default function Drawer({
   const [hsOpen, setHsOpen] = useState(false);
   const [burnHawkOpen, setBurnHawkOpen] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [nameMarketOpen, setNameMarketOpen] = useState(false);
+  const [ethQl1Open, setEthQl1Open] = useState(false);
   const anim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -178,6 +185,14 @@ export default function Drawer({
     onClose();
     setBookmarksOpen(true);
   };
+  const openNameMarket = () => {
+    onClose();
+    setNameMarketOpen(true);
+  };
+  const openEthQl1 = () => {
+    onClose();
+    setEthQl1Open(true);
+  };
 
   const translateX = anim.interpolate({
     inputRange: [0, 1],
@@ -213,6 +228,7 @@ export default function Drawer({
               },
             ]}
           >
+            <ScrollView showsVerticalScrollIndicator={false}>
             {/* 1. Profile summary → the own profile page. */}
             {acting ? (
               <Pressable
@@ -319,6 +335,16 @@ export default function Drawer({
               label={tr('inbox.title')}
               onPress={go(onOpenInbox)}
             />
+            <DrawerRow
+              icon={<RepeatIcon size={23} color="#0f1419" />}
+              label={tr('drawer.nameMarket')}
+              onPress={openNameMarket}
+            />
+            <DrawerRow
+              icon={<RepeatIcon size={23} color="#0f1419" />}
+              label={tr('drawer.ethQl1')}
+              onPress={openEthQl1}
+            />
 
             <View style={styles.hairline} />
 
@@ -328,6 +354,7 @@ export default function Drawer({
               label={tr('nav.settings')}
               onPress={go(() => app.openHub('settings'))}
             />
+            </ScrollView>
           </Animated.View>
         </View>
       ) : null}
@@ -340,6 +367,14 @@ export default function Drawer({
       <BurnHawkModal
         visible={burnHawkOpen}
         onClose={() => setBurnHawkOpen(false)}
+      />
+      <NameMarketModal
+        visible={nameMarketOpen}
+        onClose={() => setNameMarketOpen(false)}
+      />
+      <EthQl1DevModal
+        visible={ethQl1Open}
+        onClose={() => setEthQl1Open(false)}
       />
       <Modal
         visible={bookmarksOpen}

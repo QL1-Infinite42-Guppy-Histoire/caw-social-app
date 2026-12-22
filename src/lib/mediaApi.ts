@@ -650,6 +650,77 @@ export async function adminOp(
   return j ?? {};
 }
 
+export type OwnPostAction = 'delete-own' | 'restore-own';
+
+/** Signed message for author display-deletion / restore.
+ *  Byte-for-byte the server contract: empty sha256, lowercase
+ *  cawId and txHash. This never erases the on-chain post. */
+export function buildOwnPostMessage(o: {
+  action: OwnPostAction;
+  nameId: string | number;
+  cawId: string;
+  txHash: string;
+  ts: number | string;
+}): string {
+  return buildMediaMessage({
+    action: o.action,
+    nameId: String(o.nameId),
+    sha256: MEDIA_EMPTY_SHA256,
+    caw: String(o.cawId).toLowerCase(),
+    tx: String(o.txHash).toLowerCase(),
+    ts: o.ts,
+  });
+}
+
+/** One signed author post op (POST /v1/post/op). The server
+ *  verifies the signer owns the name and that txHash created
+ *  cawId under that name. */
+export async function ownPostOp(
+  signer: Wallet,
+  fields: {
+    action: OwnPostAction;
+    nameId: string | number;
+    cawId: string;
+    txHash: string;
+  },
+): Promise<Record<string, unknown>> {
+  const ts = Math.floor(Date.now() / 1000);
+  const cawId = String(fields.cawId).toLowerCase();
+  const txHash = String(fields.txHash).toLowerCase();
+  const sig = await signer.signMessage(
+    buildOwnPostMessage({ ...fields, cawId, txHash, ts }),
+  );
+  const res = await fetchTimeout(
+    MEDIA_API + '/v1/post/op',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: fields.action,
+        nameId: String(fields.nameId),
+        cawId,
+        txHash,
+        ts,
+        sig,
+      }),
+    },
+    15000,
+  );
+  let j: Record<string, unknown> | null = null;
+  try {
+    j = (await res.json()) as Record<string, unknown>;
+  } catch {
+    /* non-JSON body */
+  }
+  if (!res.ok) {
+    throw new MediaApiError(
+      res.status,
+      j && typeof j.error === 'string' ? j.error : '',
+    );
+  }
+  return j ?? {};
+}
+
 /** One entry of the server's hidden-media list. Profile items
  *  carry kind + nameId; attachments carry kind 'attach' +
  *  cawId. `ts` is the hide time in MILLISECONDS (server form). */

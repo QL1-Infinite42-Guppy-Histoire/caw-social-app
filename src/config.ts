@@ -67,6 +67,14 @@ export const LINK_SERVICE_URL = 'https://c.qql1.com';
 // custom domain became the issuing base on 2026-11-18.)
 export const MINTER = '0xFC2f8743E3b09a6c973B114c3a082433e974eD9f';
 export const QCAW = '0xd2140E16aDf37194036865E90BbCA1139b739d0D';
+/**
+ * CAWname marketplace (fee-free, qCAW-priced). EMPTY until the
+ * marketplace contract is deployed and its address is filled in
+ * here — name search works meanwhile and the market actions show
+ * an honest deployment-pending state. Never point this at a
+ * contract whose feeBps() is not 0.
+ */
+export const CAWNAME_MARKETPLACE = '';
 /** CAT42 on 42 Chain (18 decimals) — the SuperLike currency.
  *  Same contract the aggregator engine lists (aggEngine tokens). */
 export const CAT42 = '0x7386719EBbBeB4d810fF89027Bfb8A1CDf696310';
@@ -127,6 +135,14 @@ export const SEL = {
   mint: '0xd85d3d27',
   deposit: '0x6170c4b1',
   withdraw: '0x43387983',
+  getApproved: '0x081812fc',
+  isApprovedForAll: '0xe985e9c5',
+  marketList: '0x50fd7367',
+  marketCancel: '0x40e58ee5',
+  marketBuy: '0xd96a094a',
+  marketListingOf: '0xe3404981',
+  marketGetListings: '0xc4b04518',
+  marketFeeBps: '0x24a9d853',
 } as const;
 
 /**

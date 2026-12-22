@@ -1,0 +1,147 @@
+/* CAWname search/market verification. No keys, no sends. */
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { readFileSync, writeFileSync } from 'node:fs';
+
+const require = createRequire(import.meta.url);
+const BUILD = new URL('./.build-namemarket', import.meta.url).pathname;
+let pass = 0;
+let fail = 0;
+const check = (name, ok, extra = '') => {
+  console.log((ok ? 'PASS' : 'FAIL') + ' ' + name + (extra ? ' — ' + extra : ''));
+  ok ? pass++ : fail++;
+};
+
+execFileSync(
+  'npx',
+  [
+    'tsc', '--ignoreConfig',
+    'src/config.ts', 'src/lib/cawCore.ts', 'src/lib/cawApi.ts',
+    'src/lib/nameDirectory.ts', 'src/lib/nameMarket.ts',
+    'src/lib/mediaApi.ts',
+    '--module', 'commonjs', '--target', 'es2022',
+    '--outDir', BUILD, '--skipLibCheck', '--esModuleInterop',
+  ],
+  { cwd: new URL('..', import.meta.url).pathname, stdio: 'inherit' },
+);
+
+// nameMarket's write path imports the RN wallet stack; stub it
+// so the pure search/decode logic can run in plain Node.
+writeFileSync(
+  BUILD + '/lib/wallet.js',
+  'exports.sendCalldata = async () => { throw new Error("stub"); };\n' +
+    'exports.signerFor = () => { throw new Error("stub"); };\n',
+);
+const market = require(BUILD + '/lib/nameMarket.js');
+const config = require(BUILD + '/config.js');
+
+const entries = [
+  { id: 1n, name: 'elonmusk' },
+  { id: 2n, name: 'donaldtrump' },
+  { id: 3n, name: '888' },
+  { id: 4n, name: 'abc' },
+  { id: 5n, name: 'abcd1234' },
+  { id: 6n, name: 'zapzap' },
+];
+const listings = new Map([
+  ['4', { tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n }],
+  ['6', { tokenId: 6n, seller: '0x2222222222222222222222222222222222222222', price: 10n }],
+]);
+const mine = new Set(['3', '6']);
+const ids = (list) => list.map((e) => e.id.toString()).join(',');
+
+check(
+  'default sort is digit-first then alphabetical',
+  ids(market.filterNames(entries, listings, mine, {
+    query: '', length: 0, scope: 'all', sort: 'default',
+  })) === '3,4,5,2,1,6',
+);
+check(
+  'substring + 8+ length filter',
+  ids(market.filterNames(entries, listings, mine, {
+    query: '123', length: 8, scope: 'all', sort: 'alpha',
+  })) === '5',
+);
+check(
+  'listed scope + price ascending',
+  ids(market.filterNames(entries, listings, mine, {
+    query: '', length: 0, scope: 'listed', sort: 'priceAsc',
+  })) === '6,4',
+);
+check(
+  'mine scope + newest',
+  ids(market.filterNames(entries, listings, mine, {
+    query: '', length: 0, scope: 'mine', sort: 'newest',
+  })) === '6,3',
+);
+check(
+  'length sort',
+  ids(market.filterNames(entries, listings, mine, {
+    query: '', length: 0, scope: 'all', sort: 'length',
+  })) === '3,4,6,5,1,2',
+);
+
+// Hand-built getListings return: offsets 96/192/288, two rows.
+const word = (v) => BigInt(v).toString(16).padStart(64, '0');
+const addrWord = (a) => a.replace(/^0x/, '').padStart(64, '0');
+const encoded =
+  '0x' +
+  word(96) + word(192) + word(288) +
+  word(2) + word(4) + word(6) +
+  word(2) +
+  addrWord('0x1111111111111111111111111111111111111111') +
+  addrWord('0x2222222222222222222222222222222222222222') +
+  word(2) + word(20) + word(10);
+const decoded = market.decodeListings(encoded);
+check(
+  'getListings ABI decode',
+  decoded.length === 2 &&
+    decoded[0].tokenId === 4n &&
+    decoded[1].price === 10n &&
+    decoded[1].seller.endsWith('2222'),
+);
+check(
+  'listingOf inactive decode',
+  market.decodeListingOf(4n, '0x' + addrWord('0x1111111111111111111111111111111111111111') + word(20) + word(0)) === null,
+);
+check('marketplace starts unconfigured', config.CAWNAME_MARKETPLACE === '');
+check('market selectors pinned', config.SEL.marketBuy === '0xd96a094a' && config.SEL.marketFeeBps === '0x24a9d853');
+
+const drawer = readFileSync(new URL('../src/components/Drawer.tsx', import.meta.url), 'utf8');
+check('no X mirror entry in drawer', !/X転写|Mirror/.test(drawer));
+check('ETH-QL1 development entry in drawer', drawer.includes('drawer.ethQl1'));
+check('name market entry in drawer', drawer.includes('drawer.nameMarket'));
+
+const appJson = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
+check('version bumped', appJson.expo.version === '0.7.14' && appJson.expo.android.versionCode === 62);
+
+const media = require(BUILD + '/lib/mediaApi.js');
+check(
+  'delete-own signed message exact',
+  media.buildOwnPostMessage({
+    action: 'delete-own',
+    nameId: '4062',
+    cawId: '0xABCDEF',
+    txHash: '0x1234ABCD',
+    ts: 1766467200,
+  }) ===
+    [
+      'CAW Media v1',
+      'action: delete-own',
+      'name: 4062',
+      'sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      'caw: 0xabcdef',
+      'tx: 0x1234abcd',
+      'ts: 1766467200',
+    ].join('\n'),
+);
+const mediaSrc = readFileSync(new URL('../src/lib/mediaApi.ts', import.meta.url), 'utf8');
+check('post op endpoint + body fields', mediaSrc.includes("'/v1/post/op'") && mediaSrc.includes('nameId: String(fields.nameId)'));
+const uiSrc = readFileSync(new URL('../src/components/ui.tsx', import.meta.url), 'utf8');
+check('own-post gate on delete button', uiSrc.includes('app.myTokens.some((t) => t.id === item.senderId)'));
+const i18nSrc = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8');
+check('honest delete wording JA', i18nSrc.includes('チェーン上の投稿は消せず'));
+check('restore availability wording JA', i18nSrc.includes('削除した自分の投稿'));
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
