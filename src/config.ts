@@ -77,13 +77,14 @@ export const QCAW = '0xd2140E16aDf37194036865E90BbCA1139b739d0D';
 export const CAWNAME_MARKETPLACE = '';
 /**
  * SHA-256 (lowercase hex, no 0x) of the AUDITED marketplace
- * runtime bytecode. EMPTY until the final contract artifact
- * is audited. Filling the address above REQUIRES filling
- * this hash from that artifact, then a rebuild + version
- * bump — writes fail closed while either is unset or the
- * on-chain code hash differs.
+ * runtime bytecode (7531 bytes, contract commit 487a370).
+ * The address above stays EMPTY until the user deploys;
+ * filling it REQUIRES a rebuild + version bump — writes
+ * fail closed while the address is unset or the on-chain
+ * code hash differs from this constant.
  */
-export const CAWNAME_MARKETPLACE_CODE_SHA256 = '';
+export const CAWNAME_MARKETPLACE_CODE_SHA256 =
+  'e1fdb2d855c5cbc69b5415137138dd2807b636a29115c157eadf5bed5a4f0d04';
 /** CAT42 on 42 Chain (18 decimals) — the SuperLike currency.
  *  Same contract the aggregator engine lists (aggEngine tokens). */
 export const CAT42 = '0x7386719EBbBeB4d810fF89027Bfb8A1CDf696310';

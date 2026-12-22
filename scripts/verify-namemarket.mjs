@@ -124,7 +124,7 @@ check('allowance reset on any difference incl excess', marketSrc.includes('allow
 check('qCAW balance checked before approval', marketSrc.indexOf('qcawBalance(signer.address)') < marketSrc.indexOf('allow !== expectedPrice'));
 check('buy uses buyWithMaxPriceAndMinDeposit', marketSrc.includes('SEL.marketBuyWithMaxPriceAndMinDeposit') && marketSrc.includes('word(expectedDeposit)'));
 check('fee + constants verified before writes', marketSrc.includes('market-fee-not-zero') && marketSrc.includes('market-constants-unverified'));
-check('bytecode sha256 verified before writes, constant empty pending audit', marketSrc.includes('market-bytecode-unverified') && marketSrc.includes('eth_getCode') && config.CAWNAME_MARKETPLACE_CODE_SHA256 === '');
+check('bytecode sha256 verified before writes, audited hash pinned', marketSrc.includes('market-bytecode-unverified') && marketSrc.includes('eth_getCode') && config.CAWNAME_MARKETPLACE_CODE_SHA256 === 'e1fdb2d855c5cbc69b5415137138dd2807b636a29115c157eadf5bed5a4f0d04');
 check('search rank exact>prefix>substring', (() => { const es=[{id:1n,name:'xabc'},{id:2n,name:'abc'},{id:3n,name:'abcd'}]; return ids(market.filterNames(es,new Map(),new Set(),{query:'abc',length:0,scope:'all',sort:'alpha'}))==='2,3,1'; })());
 const screenSrc = readFileSync(new URL('../src/screens/NameMarketScreen.tsx', import.meta.url), 'utf8');
 check('listing price display integer-part only, raw exact internally', screenSrc.includes('fmtPriceInt(listing.price)') && screenSrc.includes('buyName(kind, secret, entry.id, freshPrice, minDeposit)') && screenSrc.includes("? '+' : ''") && screenSrc.includes('fmtExactDec(freshPrice, 18)'));
