@@ -139,8 +139,10 @@ export const SEL = {
   isApprovedForAll: '0xe985e9c5',
   marketList: '0x50fd7367',
   marketCancel: '0x40e58ee5',
-  marketBuy: '0xd96a094a',
-  marketListingOf: '0xe3404981',
+  marketBuyWithMaxPrice: '0xacf391e8',
+  marketListingDetails: '0x3b418004',
+  marketCancelStale: '0xe333b097',
+  marketUpdatePrice: '0x82367b2d',
   marketGetListings: '0xc4b04518',
   marketFeeBps: '0x24a9d853',
 } as const;

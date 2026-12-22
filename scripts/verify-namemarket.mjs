@@ -44,8 +44,8 @@ const entries = [
   { id: 6n, name: 'zapzap' },
 ];
 const listings = new Map([
-  ['4', { tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n }],
-  ['6', { tokenId: 6n, seller: '0x2222222222222222222222222222222222222222', price: 10n }],
+  ['4', { tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n, expiresAt: 9999999999n, valid: true }],
+  ['6', { tokenId: 6n, seller: '0x2222222222222222222222222222222222222222', price: 10n, expiresAt: 9999999999n, valid: false }],
 ]);
 const mine = new Set(['3', '6']);
 const ids = (list) => list.map((e) => e.id.toString()).join(',');
@@ -63,10 +63,13 @@ check(
   })) === '5',
 );
 check(
-  'listed scope + price ascending',
+  'listed scope excludes stale + price ascending valid only',
   ids(market.filterNames(entries, listings, mine, {
     query: '', length: 0, scope: 'listed', sort: 'priceAsc',
-  })) === '6,4',
+  })) === '4' &&
+    ids(market.filterNames(entries, listings, mine, {
+      query: '', length: 0, scope: 'all', sort: 'priceAsc',
+    })).startsWith('4,'),
 );
 check(
   'mine scope + newest',
@@ -81,31 +84,47 @@ check(
   })) === '3,4,6,5,1,2',
 );
 
-// Hand-built getListings return: offsets 96/192/288, two rows.
+// Hand-built getListings return: 4 arrays, offsets 128/224/320/416.
 const word = (v) => BigInt(v).toString(16).padStart(64, '0');
 const addrWord = (a) => a.replace(/^0x/, '').padStart(64, '0');
 const encoded =
   '0x' +
-  word(96) + word(192) + word(288) +
+  word(128) + word(224) + word(320) + word(416) +
   word(2) + word(4) + word(6) +
   word(2) +
   addrWord('0x1111111111111111111111111111111111111111') +
   addrWord('0x2222222222222222222222222222222222222222') +
-  word(2) + word(20) + word(10);
+  word(2) + word(20) + word(10) +
+  word(2) + word(1893456000) + word(1893456001);
 const decoded = market.decodeListings(encoded);
 check(
   'getListings ABI decode',
   decoded.length === 2 &&
     decoded[0].tokenId === 4n &&
     decoded[1].price === 10n &&
-    decoded[1].seller.endsWith('2222'),
+    decoded[1].seller.endsWith('2222') &&
+    decoded[0].expiresAt === 1893456000n,
 );
 check(
-  'listingOf inactive decode',
-  market.decodeListingOf(4n, '0x' + addrWord('0x1111111111111111111111111111111111111111') + word(20) + word(0)) === null,
+  'listingDetails decode + inactive',
+  market.decodeListingDetails(4n, '0x' + addrWord('0x1111111111111111111111111111111111111111') + word(20) + word(1893456000) + word(1))?.expiresAt === 1893456000n &&
+    market.decodeListingDetails(4n, '0x' + addrWord('0x1111111111111111111111111111111111111111') + word(20) + word(1893456000) + word(0)) === null,
+);
+check(
+  'listingIsValid: owner/approval/expiry all required',
+  market.listingIsValid({ tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n, expiresAt: 2000n }, '0x1111111111111111111111111111111111111111', true, 1000) === true &&
+    market.listingIsValid({ tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n, expiresAt: 2000n }, '0x2222222222222222222222222222222222222222', true, 1000) === false &&
+    market.listingIsValid({ tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n, expiresAt: 2000n }, '0x1111111111111111111111111111111111111111', false, 1000) === false &&
+    market.listingIsValid({ tokenId: 4n, seller: '0x1111111111111111111111111111111111111111', price: 20n, expiresAt: 999n }, '0x1111111111111111111111111111111111111111', true, 1000) === false,
 );
 check('marketplace starts unconfigured', config.CAWNAME_MARKETPLACE === '');
-check('market selectors pinned', config.SEL.marketBuy === '0xd96a094a' && config.SEL.marketFeeBps === '0x24a9d853');
+check('market selectors pinned', config.SEL.marketBuyWithMaxPrice === '0xacf391e8' && config.SEL.marketListingDetails === '0x3b418004' && config.SEL.marketCancelStale === '0xe333b097' && config.SEL.marketUpdatePrice === '0x82367b2d' && config.SEL.marketFeeBps === '0x24a9d853' && !('marketBuy' in config.SEL));
+const marketSrc = readFileSync(new URL('../src/lib/nameMarket.ts', import.meta.url), 'utf8');
+check('allowance reset on any difference incl excess', marketSrc.includes('allow !== expectedPrice'));
+check('qCAW balance checked before approval', marketSrc.indexOf('qcawBalance(signer.address)') < marketSrc.indexOf('allow !== expectedPrice'));
+check('buy uses buyWithMaxPrice with expected price', marketSrc.includes('SEL.marketBuyWithMaxPrice + word(tokenId) + word(expectedPrice)'));
+check('fee + constants verified before writes', marketSrc.includes('market-fee-not-zero') && marketSrc.includes('market-constants-unverified'));
+check('cancelStale + updatePrice wired', marketSrc.includes('SEL.marketCancelStale') && marketSrc.includes('SEL.marketUpdatePrice'));
 
 const drawer = readFileSync(new URL('../src/components/Drawer.tsx', import.meta.url), 'utf8');
 check('no X mirror entry in drawer', !/X転写|Mirror/.test(drawer));

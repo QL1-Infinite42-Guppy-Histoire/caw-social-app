@@ -17,7 +17,7 @@ import { Avatar, S } from '../components/ui';
 import { ACCENT } from '../config';
 import { useApp } from '../context/AppContext';
 import { tr } from '../i18n';
-import { fmtAmount, parseAmount } from '../lib/cawCore';
+import { fmtExactDec, parseAmount } from '../lib/cawCore';
 import {
   directoryEntries,
   directoryStatus,
@@ -27,10 +27,12 @@ import {
 import {
   buyName,
   cancelListing,
+  fetchFreshListing,
   fetchListings,
   fetchNameDetails,
   filterNames,
   listName,
+  updateListingPrice,
   marketConfigured,
   type MarketListing,
   type NameDetail,
@@ -135,6 +137,10 @@ export default function NameMarketScreen({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [listTarget, setListTarget] = useState<NameEntry | null>(null);
   const [priceText, setPriceText] = useState('');
+  const [listMode, setListMode] = useState<'list' | 'update'>('list');
+  const [sheetDeposited, setSheetDeposited] = useState<bigint | null>(
+    null,
+  );
   const detailsWanted = useRef<Set<string>>(new Set());
 
   const myIds = useMemo(
@@ -238,7 +244,9 @@ export default function NameMarketScreen({
       setStatus(
         e instanceof Error && e.message === 'listing-changed'
           ? tr('market.changed')
-          : tr('market.failed'),
+          : e instanceof Error && e.message === 'insufficient-qcaw'
+            ? tr('market.insufficient')
+            : tr('market.failed'),
       );
       reloadListings();
     } finally {
@@ -246,21 +254,69 @@ export default function NameMarketScreen({
     }
   };
 
-  const confirmBuy = (entry: NameEntry, listing: MarketListing) => {
+  const confirmBuy = async (entry: NameEntry, listing: MarketListing) => {
+    // Fresh price/expiry/deposited for the confirmation itself.
+    let freshPrice = listing.price;
+    let deposited: bigint | null = null;
+    let expiresAt = listing.expiresAt;
+    try {
+      const fresh = await fetchFreshListing(entry.id);
+      if (!fresh.listing || !fresh.valid) {
+        setStatus(tr('market.changed'));
+        reloadListings();
+        return;
+      }
+      freshPrice = fresh.listing.price;
+      deposited = fresh.deposited;
+      expiresAt = fresh.listing.expiresAt;
+    } catch {
+      setStatus(tr('market.failed'));
+      return;
+    }
     Alert.alert(
       tr('market.buyTitle', { name: entry.name }),
-      tr('market.buyBody', { amount: fmtAmount(listing.price) }),
+      tr('market.buyBody', { amount: fmtExactDec(freshPrice, 18) }) +
+        '\n\n' +
+        tr('market.depositedAmount', {
+          amount:
+            deposited === null ? '?' : fmtExactDec(deposited, 18),
+        }) +
+        '\n' +
+        tr('market.expires', {
+          date: new Date(Number(expiresAt) * 1000).toLocaleString(),
+        }),
       [
         { text: tr('common.close'), style: 'cancel' },
         {
           text: tr('market.buy'),
           onPress: () =>
             runTx(entry, (kind, secret) =>
-              buyName(kind, secret, entry.id, listing.price),
+              buyName(kind, secret, entry.id, freshPrice),
             ),
         },
       ],
     );
+  };
+
+  const openPriceSheet = async (
+    entry: NameEntry,
+    mode: 'list' | 'update',
+    currentPrice?: bigint,
+  ) => {
+    setListMode(mode);
+    setListTarget(entry);
+    setPriceText(
+      currentPrice !== undefined
+        ? fmtExactDec(currentPrice, 18).replace(/,/g, '')
+        : '',
+    );
+    setSheetDeposited(null);
+    try {
+      const fresh = await fetchFreshListing(entry.id);
+      setSheetDeposited(fresh.deposited);
+    } catch {
+      /* sheet still shows the generic deposit warning */
+    }
   };
 
   const confirmCancel = (entry: NameEntry) => {
@@ -287,7 +343,11 @@ export default function NameMarketScreen({
     const entry = listTarget;
     setListTarget(null);
     setPriceText('');
-    runTx(entry, (kind, secret) => listName(kind, secret, entry.id, price));
+    runTx(entry, (kind, secret) =>
+      listMode === 'update'
+        ? updateListingPrice(kind, secret, entry.id, price)
+        : listName(kind, secret, entry.id, price),
+    );
   };
 
   const loading = progress.total > progress.done;
@@ -462,53 +522,104 @@ export default function NameMarketScreen({
                       detail?.deposited !== undefined
                         ? '\n' +
                           tr('market.deposited', {
-                            amount: fmtAmount(detail.deposited),
+                            amount: fmtExactDec(detail.deposited, 18),
                           })
                         : ''}
                     </Text>
                     {listing ? (
                       <Text style={styles.price}>
                         {tr('market.price', {
-                          amount: fmtAmount(listing.price),
+                          amount: fmtExactDec(listing.price, 18),
                         })}
+                        {'\n'}
+                        <Text style={S.tiny}>
+                          {listing.valid === false
+                            ? tr('market.stale')
+                            : tr('market.expires', {
+                                date: new Date(
+                                  Number(listing.expiresAt) * 1000,
+                                ).toLocaleString(),
+                              })}
+                        </Text>
                       </Text>
                     ) : null}
                   </View>
                 </Pressable>
                 {configured && !busy ? (
-                  listing ? (
-                    mine ? (
-                      <Pressable
-                        style={styles.actionBtn}
-                        onPress={() => confirmCancel(item)}
-                      >
-                        <Text style={styles.actionText}>
-                          {tr('market.cancel')}
-                        </Text>
-                      </Pressable>
-                    ) : (
-                      <Pressable
-                        style={[styles.actionBtn, styles.buyBtn]}
-                        onPress={() => confirmBuy(item, listing)}
-                      >
-                        <Text style={[styles.actionText, styles.buyText]}>
-                          {tr('market.buy')}
-                        </Text>
-                      </Pressable>
-                    )
-                  ) : mine ? (
-                    <Pressable
-                      style={styles.actionBtn}
-                      onPress={() => {
-                        setListTarget(item);
-                        setPriceText('');
-                      }}
-                    >
-                      <Text style={styles.actionText}>
-                        {tr('market.list')}
-                      </Text>
-                    </Pressable>
-                  ) : null
+                  (() => {
+                    const me = (app.address ?? '').toLowerCase();
+                    const iAmSeller =
+                      !!listing &&
+                      listing.seller.toLowerCase() === me &&
+                      me !== '';
+                    const valid = !!listing && listing.valid !== false;
+                    if (listing && valid && mine) {
+                      return (
+                        <View style={{ marginStart: 10, gap: 6 }}>
+                          <Pressable
+                            style={styles.actionBtn}
+                            onPress={() =>
+                              openPriceSheet(item, 'update', listing.price)
+                            }
+                          >
+                            <Text style={styles.actionText}>
+                              {tr('market.updatePrice')}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={styles.actionBtn}
+                            onPress={() => confirmCancel(item)}
+                          >
+                            <Text style={styles.actionText}>
+                              {tr('market.cancel')}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      );
+                    }
+                    if (listing && (iAmSeller || (mine && !valid))) {
+                      // Original seller who transferred away, or
+                      // current owner facing a stale listing:
+                      // cancel, never buy.
+                      return (
+                        <Pressable
+                          style={styles.actionBtn}
+                          onPress={() => confirmCancel(item)}
+                        >
+                          <Text style={styles.actionText}>
+                            {tr('market.cancel')}
+                          </Text>
+                        </Pressable>
+                      );
+                    }
+                    if (listing && valid && !mine) {
+                      return (
+                        <Pressable
+                          style={[styles.actionBtn, styles.buyBtn]}
+                          onPress={() => confirmBuy(item, listing)}
+                        >
+                          <Text
+                            style={[styles.actionText, styles.buyText]}
+                          >
+                            {tr('market.buy')}
+                          </Text>
+                        </Pressable>
+                      );
+                    }
+                    if (!listing && mine) {
+                      return (
+                        <Pressable
+                          style={styles.actionBtn}
+                          onPress={() => openPriceSheet(item, 'list')}
+                        >
+                          <Text style={styles.actionText}>
+                            {tr('market.list')}
+                          </Text>
+                        </Pressable>
+                      );
+                    }
+                    return null;
+                  })()
                 ) : busy ? (
                   <ActivityIndicator color={ACCENT} size="small" />
                 ) : null}
@@ -528,7 +639,12 @@ export default function NameMarketScreen({
           <View style={styles.sheet}>
             <Text style={styles.sheetTitle}>
               {listTarget
-                ? tr('market.listTitle', { name: listTarget.name })
+                ? tr(
+                    listMode === 'update'
+                      ? 'market.updateTitle'
+                      : 'market.listTitle',
+                    { name: listTarget.name },
+                  )
                 : ''}
             </Text>
             <Text style={S.small}>{tr('market.priceLabel')}</Text>
@@ -542,8 +658,21 @@ export default function NameMarketScreen({
               autoFocus
             />
             <Text style={styles.warn}>{tr('market.depositWarn')}</Text>
+            {sheetDeposited !== null ? (
+              <Text style={S.small}>
+                {tr('market.depositedAmount', {
+                  amount: fmtExactDec(sheetDeposited, 18),
+                })}
+              </Text>
+            ) : null}
             <Pressable style={S.bigBtn} onPress={submitList}>
-              <Text style={S.bigBtnText}>{tr('market.list')}</Text>
+              <Text style={S.bigBtnText}>
+                {tr(
+                  listMode === 'update'
+                    ? 'market.updatePrice'
+                    : 'market.list',
+                )}
+              </Text>
             </Pressable>
             <Pressable
               style={[S.ghostBtn, { marginTop: 10 }]}

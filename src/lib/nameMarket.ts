@@ -13,7 +13,13 @@
  * invented, and every write builder refuses to run.
  */
 import { CAWNAME_MARKETPLACE, CAW_NAME, QCAW, SEL } from '../config';
-import { ethCall, ethCallBatch, qcawAllowance, readUint } from './cawApi';
+import {
+  ethCall,
+  ethCallBatch,
+  qcawAllowance,
+  qcawBalance,
+  readUint,
+} from './cawApi';
 import { encAddr, strip, word } from './cawCore';
 import type { NameEntry } from './nameDirectory';
 import { sendCalldata, signerFor } from './wallet';
@@ -23,6 +29,12 @@ export interface MarketListing {
   tokenId: bigint;
   seller: string;
   price: bigint; // qCAW wei (18 decimals)
+  expiresAt: bigint; // unix seconds; list() defaults to +30 days
+  /** False = stale/expired (seller no longer owner, approval
+   *  gone, or past expiry). Stale listings are never buyable;
+   *  they stay visible only so seller/owner can cancel them.
+   *  Undefined in pure filter tests means "assume valid". */
+  valid?: boolean;
 }
 
 export interface NameDetail {
@@ -74,12 +86,17 @@ export function filterNames(
     if (f.length === 8) {
       if (e.name.length < 8) return false;
     } else if (f.length > 0 && e.name.length !== f.length) return false;
-    if (f.scope === 'listed' && !listings.has(e.id.toString())) return false;
+    if (f.scope === 'listed') {
+      const l = listings.get(e.id.toString());
+      if (!l || l.valid === false) return false;
+    }
     if (f.scope === 'mine' && !myIds.has(e.id.toString())) return false;
     return true;
   });
-  const priceOf = (e: NameEntry): bigint | null =>
-    listings.get(e.id.toString())?.price ?? null;
+  const priceOf = (e: NameEntry): bigint | null => {
+    const l = listings.get(e.id.toString());
+    return l && l.valid !== false ? l.price : null;
+  };
   out.sort((a, b) => {
     switch (f.sort) {
       case 'alpha':
@@ -121,13 +138,15 @@ const addrAt = (hex: string, byteOff: number): string =>
   '0x' + hex.slice(byteOff * 2 + 24, byteOff * 2 + 64);
 
 /** Decode getListings(uint256,uint256) returns
- *  (uint256[] tokenIds, address[] sellers, uint256[] prices). */
+ *  (uint256[] tokenIds, address[] sellers, uint256[] prices,
+ *   uint256[] expiresAts). */
 export function decodeListings(hexIn: string): MarketListing[] {
   const hex = strip(hexIn);
-  if (hex.length < 64 * 3) return [];
+  if (hex.length < 64 * 4) return [];
   const idsOff = Number(uAt(hex, 0));
   const sellersOff = Number(uAt(hex, 32));
   const pricesOff = Number(uAt(hex, 64));
+  const expiresOff = Number(uAt(hex, 96));
   const n = Number(uAt(hex, idsOff));
   const out: MarketListing[] = [];
   for (let i = 0; i < n; i++) {
@@ -135,42 +154,139 @@ export function decodeListings(hexIn: string): MarketListing[] {
       tokenId: uAt(hex, idsOff + 32 + i * 32),
       seller: addrAt(hex, sellersOff + 32 + i * 32),
       price: uAt(hex, pricesOff + 32 + i * 32),
+      expiresAt: uAt(hex, expiresOff + 32 + i * 32),
     });
   }
   return out;
 }
 
-/** Decode listingOf(uint256) returns (address,uint256,bool). */
-export function decodeListingOf(
+/** Decode listingDetails(uint256) returns
+ *  (address seller, uint256 price, uint256 expiresAt, bool active). */
+export function decodeListingDetails(
   tokenId: bigint,
   hexIn: string,
 ): MarketListing | null {
   const hex = strip(hexIn);
-  if (hex.length < 64 * 3) return null;
-  const active = uAt(hex, 64) !== 0n;
-  if (!active) return null;
-  return { tokenId, seller: addrAt(hex, 0), price: uAt(hex, 32) };
+  if (hex.length < 64 * 4) return null;
+  if (uAt(hex, 96) === 0n) return null;
+  return {
+    tokenId,
+    seller: addrAt(hex, 0),
+    price: uAt(hex, 32),
+    expiresAt: uAt(hex, 64),
+  };
+}
+
+/** A listing is buyable only while unexpired, the seller is
+ *  still the current owner, and marketplace approval stands. */
+export function listingIsValid(
+  l: MarketListing,
+  owner: string | null,
+  approved: boolean,
+  nowSec: number,
+): boolean {
+  return (
+    l.price > 0n &&
+    l.expiresAt > BigInt(nowSec) &&
+    !!owner &&
+    owner.toLowerCase() === l.seller.toLowerCase() &&
+    approved
+  );
+}
+
+async function approvalPresent(
+  tokenId: bigint,
+  owner: string,
+): Promise<boolean> {
+  const approved = await ethCall(
+    CAW_NAME,
+    SEL.getApproved + word(tokenId),
+  )
+    .then((h) => addrAt(strip(h), 0))
+    .catch(() => null);
+  if (
+    approved &&
+    approved.toLowerCase() === CAWNAME_MARKETPLACE.toLowerCase()
+  ) {
+    return true;
+  }
+  return ethCall(
+    CAW_NAME,
+    SEL.isApprovedForAll + encAddr(owner) + encAddr(CAWNAME_MARKETPLACE),
+  )
+    .then((h) => uAt(strip(h), 0) !== 0n)
+    .catch(() => false);
 }
 
 const PAGE = 200;
 
-/** Every active listing, paged through getListings. Empty map
- *  while the contract is not configured yet. */
+/** Every active listing, paged through getListings, each
+ *  classified valid/stale against current owner + approval +
+ *  expiry (batched owner/approval reads). Stale entries stay
+ *  in the map with valid=false so seller/owner can cancel;
+ *  buy paths and the Listed scope ignore them. */
 export async function fetchListings(): Promise<
   Map<string, MarketListing>
 > {
   const map = new Map<string, MarketListing>();
   if (!marketConfigured()) return map;
+  const all: MarketListing[] = [];
   for (let offset = 0; ; offset += PAGE) {
     const hex = await ethCall(
       CAWNAME_MARKETPLACE,
       SEL.marketGetListings + word(offset) + word(PAGE),
     );
     const page = decodeListings(hex);
-    for (const l of page) {
-      if (l.price > 0n) map.set(l.tokenId.toString(), l);
-    }
+    all.push(...page.filter((l) => l.price > 0n));
     if (page.length < PAGE) break;
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const CHUNK = 60;
+  for (let i = 0; i < all.length; i += CHUNK) {
+    const slice = all.slice(i, i + CHUNK);
+    const calls: { to: string; data: string }[] = [];
+    for (const l of slice) {
+      calls.push({ to: CAW_NAME, data: SEL.ownerOf + word(l.tokenId) });
+      calls.push({
+        to: CAW_NAME,
+        data: SEL.getApproved + word(l.tokenId),
+      });
+    }
+    const res = await ethCallBatch(calls);
+    // isApprovedForAll only where per-token approval is absent,
+    // cached per seller.
+    const forAllCache = new Map<string, boolean>();
+    for (let j = 0; j < slice.length; j++) {
+      const l = slice[j];
+      const ownerHex = res[j * 2];
+      const apprHex = res[j * 2 + 1];
+      const owner = ownerHex ? addrAt(strip(ownerHex), 0) : null;
+      let approved =
+        !!apprHex &&
+        addrAt(strip(apprHex), 0).toLowerCase() ===
+          CAWNAME_MARKETPLACE.toLowerCase();
+      if (!approved && owner) {
+        const key = owner.toLowerCase();
+        if (!forAllCache.has(key)) {
+          forAllCache.set(
+            key,
+            await ethCall(
+              CAW_NAME,
+              SEL.isApprovedForAll +
+                encAddr(owner) +
+                encAddr(CAWNAME_MARKETPLACE),
+            )
+              .then((h) => uAt(strip(h), 0) !== 0n)
+              .catch(() => false),
+          );
+        }
+        approved = forAllCache.get(key) ?? false;
+      }
+      map.set(l.tokenId.toString(), {
+        ...l,
+        valid: listingIsValid(l, owner, approved, nowSec),
+      });
+    }
   }
   return map;
 }
@@ -181,9 +297,48 @@ export async function fetchListing(
   if (!marketConfigured()) return null;
   const hex = await ethCall(
     CAWNAME_MARKETPLACE,
-    SEL.marketListingOf + word(tokenId),
+    SEL.marketListingDetails + word(tokenId),
   );
-  return decodeListingOf(tokenId, hex);
+  return decodeListingDetails(tokenId, hex);
+}
+
+export interface FreshListing {
+  listing: MarketListing | null;
+  owner: string | null;
+  deposited: bigint | null;
+  valid: boolean;
+}
+
+/** Fresh listing + owner + approval + deposited qCAW, read
+ *  right before a confirmation/write — never stale UI state. */
+export async function fetchFreshListing(
+  tokenId: bigint,
+): Promise<FreshListing> {
+  const [listing, detail] = await Promise.all([
+    fetchListing(tokenId),
+    fetchNameDetails([tokenId]).then(
+      (m) => m.get(tokenId.toString()) ?? null,
+    ),
+  ]);
+  const owner = detail?.owner ?? null;
+  const approved =
+    listing && owner
+      ? await approvalPresent(tokenId, owner)
+      : false;
+  const valid = listing
+    ? listingIsValid(
+        listing,
+        owner,
+        approved,
+        Math.floor(Date.now() / 1000),
+      )
+    : false;
+  return {
+    listing: listing ? { ...listing, valid } : null,
+    owner,
+    deposited: detail?.deposited ?? null,
+    valid,
+  };
 }
 
 /** Owner + deposited qCAW for a page of ids, batched. A failed
@@ -215,10 +370,51 @@ export async function fetchNameDetails(
 
 /* ---------- writes (in-app wallet) ---------- */
 
-async function assertFeeFree(): Promise<void> {
+/* Getter-name candidates for the contract's immutable
+ * CAWname / qCAW addresses. The deployed ABI is not pinned in
+ * this repo yet, so writes fail closed unless one candidate
+ * returns exactly the configured constant (a mismatching
+ * return also fails closed). */
+const CAW_NAME_GETTERS = [
+  '0xb4acc51c', // cawName()
+  '0xaaa8bc6e', // CAW_NAME()
+  '0xa0905c78', // cawname()
+  '0xa123dc0f', // nameNft()
+];
+const QCAW_GETTERS = [
+  '0xbe5a3af0', // qCaw()
+  '0x5633e9be', // QCAW()
+  '0xdfdb4a86', // qcaw()
+  '0x3013ce29', // paymentToken()
+];
+
+async function verifyConstant(
+  getters: string[],
+  expected: string,
+): Promise<boolean> {
+  for (const sel of getters) {
+    const got = await ethCall(CAWNAME_MARKETPLACE, sel)
+      .then((h) => (strip(h).length >= 64 ? addrAt(strip(h), 0) : null))
+      .catch(() => null);
+    if (!got || /^0x0{40}$/i.test(got)) continue;
+    // A getter answered: it must be the expected contract.
+    return got.toLowerCase() === expected.toLowerCase();
+  }
+  return false;
+}
+
+/** Before ANY marketplace write: contract configured,
+ *  feeBps() reads exactly 0, and its CAWname/qCAW constants
+ *  verify against config. Fail closed otherwise. */
+async function assertMarket(): Promise<void> {
   if (!marketConfigured()) throw new Error('market-not-configured');
   const fee = await readUint(CAWNAME_MARKETPLACE, SEL.marketFeeBps);
   if (fee !== 0n) throw new Error('market-fee-not-zero');
+  const [nameOk, qcawOk] = await Promise.all([
+    verifyConstant(CAW_NAME_GETTERS, CAW_NAME),
+    verifyConstant(QCAW_GETTERS, QCAW),
+  ]);
+  if (!nameOk || !qcawOk) throw new Error('market-constants-unverified');
 }
 
 export async function listName(
@@ -227,35 +423,21 @@ export async function listName(
   tokenId: bigint,
   price: bigint,
 ): Promise<string> {
-  await assertFeeFree();
+  await assertMarket();
   if (price <= 0n) throw new Error('bad-price');
   const signer = signerFor(kind, secret);
-  // NFT approval for exactly this token, only when missing.
-  const approved = await ethCall(
-    CAW_NAME,
-    SEL.getApproved + word(tokenId),
-  )
-    .then((h) => addrAt(strip(h), 0))
-    .catch(() => null);
-  let forAll = false;
+  // Fresh owner + listing check BEFORE any NFT approval.
+  const fresh = await fetchFreshListing(tokenId);
   if (
-    !approved ||
-    approved.toLowerCase() !== CAWNAME_MARKETPLACE.toLowerCase()
+    !fresh.owner ||
+    fresh.owner.toLowerCase() !== signer.address.toLowerCase()
   ) {
-    forAll = await ethCall(
-      CAW_NAME,
-      SEL.isApprovedForAll +
-        encAddr(signer.address) +
-        encAddr(CAWNAME_MARKETPLACE),
-    )
-      .then((h) => uAt(strip(h), 0) !== 0n)
-      .catch(() => false);
+    throw new Error('not-owner');
   }
-  if (
-    (!approved ||
-      approved.toLowerCase() !== CAWNAME_MARKETPLACE.toLowerCase()) &&
-    !forAll
-  ) {
+  if (fresh.listing && fresh.valid) {
+    throw new Error('already-listed');
+  }
+  if (!(await approvalPresent(tokenId, signer.address))) {
     await sendCalldata(
       signer,
       CAW_NAME,
@@ -269,18 +451,65 @@ export async function listName(
   );
 }
 
+export async function updateListingPrice(
+  kind: WalletKind,
+  secret: string,
+  tokenId: bigint,
+  price: bigint,
+): Promise<string> {
+  await assertMarket();
+  if (price <= 0n) throw new Error('bad-price');
+  const signer = signerFor(kind, secret);
+  const fresh = await fetchFreshListing(tokenId);
+  if (
+    !fresh.listing ||
+    !fresh.valid ||
+    fresh.listing.seller.toLowerCase() !==
+      signer.address.toLowerCase() ||
+    !fresh.owner ||
+    fresh.owner.toLowerCase() !== signer.address.toLowerCase()
+  ) {
+    throw new Error('listing-changed');
+  }
+  return sendCalldata(
+    signer,
+    CAWNAME_MARKETPLACE,
+    SEL.marketUpdatePrice + word(tokenId) + word(price),
+  );
+}
+
 export async function cancelListing(
   kind: WalletKind,
   secret: string,
   tokenId: bigint,
 ): Promise<string> {
-  await assertFeeFree();
+  await assertMarket();
   const signer = signerFor(kind, secret);
-  return sendCalldata(
-    signer,
-    CAWNAME_MARKETPLACE,
-    SEL.marketCancel + word(tokenId),
-  );
+  const fresh = await fetchFreshListing(tokenId);
+  if (!fresh.listing) throw new Error('listing-changed');
+  const me = signer.address.toLowerCase();
+  if (fresh.listing.seller.toLowerCase() === me) {
+    // Original seller cancels their own listing — including
+    // after transferring the name away (stale listing).
+    return sendCalldata(
+      signer,
+      CAWNAME_MARKETPLACE,
+      SEL.marketCancel + word(tokenId),
+    );
+  }
+  if (
+    (fresh.owner && fresh.owner.toLowerCase() === me) ||
+    !fresh.valid
+  ) {
+    // Current owner (or anyone, for expired/stale) clears a
+    // stale listing permissionlessly.
+    return sendCalldata(
+      signer,
+      CAWNAME_MARKETPLACE,
+      SEL.marketCancelStale + word(tokenId),
+    );
+  }
+  throw new Error('not-seller');
 }
 
 export async function buyName(
@@ -289,29 +518,44 @@ export async function buyName(
   tokenId: bigint,
   expectedPrice: bigint,
 ): Promise<string> {
-  await assertFeeFree();
-  // Re-read the listing right before signing: never buy at a
-  // price different from the one the user confirmed.
-  const fresh = await fetchListing(tokenId);
-  if (!fresh || fresh.price !== expectedPrice) {
+  await assertMarket();
+  const signer = signerFor(kind, secret);
+  // Fresh listing/owner/approval/expiry right before signing:
+  // never buy a stale listing or at a changed price.
+  const fresh = await fetchFreshListing(tokenId);
+  if (
+    !fresh.listing ||
+    !fresh.valid ||
+    fresh.listing.price !== expectedPrice
+  ) {
     throw new Error('listing-changed');
   }
-  const signer = signerFor(kind, secret);
-  if (fresh.seller.toLowerCase() === signer.address.toLowerCase()) {
+  const me = signer.address.toLowerCase();
+  if (
+    fresh.listing.seller.toLowerCase() === me ||
+    (fresh.owner && fresh.owner.toLowerCase() === me)
+  ) {
     throw new Error('own-listing');
   }
+  // Balance BEFORE any approval is sent.
+  const bal = await qcawBalance(signer.address);
+  if (bal === null || bal < expectedPrice) {
+    throw new Error('insufficient-qcaw');
+  }
+  // Allowance must be EXACTLY the price: reset whenever it
+  // differs, including excess left from an earlier approval.
   const allow = await qcawAllowance(signer.address, CAWNAME_MARKETPLACE);
-  if (allow === null || allow < expectedPrice) {
-    // Exact-amount approval only.
+  if (allow === null || allow !== expectedPrice) {
     await sendCalldata(
       signer,
       QCAW,
       SEL.approve + encAddr(CAWNAME_MARKETPLACE) + word(expectedPrice),
     );
   }
+  // buyWithMaxPrice pins the confirmed price on-chain too.
   return sendCalldata(
     signer,
     CAWNAME_MARKETPLACE,
-    SEL.marketBuy + word(tokenId),
+    SEL.marketBuyWithMaxPrice + word(tokenId) + word(expectedPrice),
   );
 }
