@@ -31,10 +31,8 @@ import { followListsOf, subscribeFollowIndex } from '../lib/followIndex';
 import BookmarksScreen from '../screens/BookmarksScreen';
 import { HuntersSwapModal } from '../screens/HuntersSwapScreen';
 import { BurnHawkModal } from '../screens/BurnHawkScreen';
-import {
-  EthQl1DevModal,
-  NameMarketModal,
-} from '../screens/NameMarketScreen';
+import { NameMarketModal } from '../screens/NameMarketScreen';
+import { BridgeModal } from '../screens/BridgeScreen';
 
 /**
  * The X-style left drawer (v0.6.2, user instruction
@@ -372,7 +370,7 @@ export default function Drawer({
         visible={nameMarketOpen}
         onClose={() => setNameMarketOpen(false)}
       />
-      <EthQl1DevModal
+      <BridgeModal
         visible={ethQl1Open}
         onClose={() => setEthQl1Open(false)}
       />

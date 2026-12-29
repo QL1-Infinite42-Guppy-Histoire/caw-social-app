@@ -55,35 +55,6 @@ const fmtPriceInt = (wei: bigint): string =>
   fmtExactDec(wei - (wei % 10n ** 18n), 18) +
   (wei % 10n ** 18n !== 0n ? '+' : '');
 
-export function EthQl1DevModal({
-  visible,
-  onClose,
-}: {
-  visible: boolean;
-  onClose: () => void;
-}) {
-  const insets = useSafeAreaInsets();
-  return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View style={[S.screen, { paddingTop: insets.top }]}>
-        <View style={styles.head}>
-          <Pressable onPress={onClose} hitSlop={8}>
-            <Text style={styles.back}>
-              {backArrow()} {tr('common.back')}
-            </Text>
-          </Pressable>
-          <Text style={styles.title}>{tr('bridge.devTitle')}</Text>
-          <View style={{ width: 64 }} />
-        </View>
-        <View style={styles.notice}>
-          <Text style={styles.noticeTitle}>{tr('drawer.ethQl1')}</Text>
-          <Text style={S.body}>{tr('bridge.devBody')}</Text>
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
 export function NameMarketModal({
   visible,
   onClose,

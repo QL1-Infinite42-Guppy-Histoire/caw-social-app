@@ -17,9 +17,14 @@ first one is its end-to-end check.
 
 ![Build APK](https://github.com/QL1-Infinite42-Guppy-Histoire/caw-social-app/actions/workflows/build-apk.yml/badge.svg)
 
-- **現在版 / Current: v0.7.17** — released 2026-12-22.
+- **現在版 / Current: v0.7.18** — released 2026-12-30.
   APK 直リンク / direct download:
-  https://github.com/QL1-Infinite42-Guppy-Histoire/caw-social-app/releases/download/v0.7.17/caw-social.apk
+  https://github.com/QL1-Infinite42-Guppy-Histoire/caw-social-app/releases/download/v0.7.18/caw-social.apk
+  v0.7.18 adds the ETH⇔QL1 bridge screen
+  (Uniswap-style UI, live balance / reserve / IGP
+  quote reads). Sending is NOT open yet — the
+  send button is disabled ("in preparation").
+  Beta: BE holds admin rights; asset-loss risk.
   v0.7.17 is a security and reliability audit-fix
   release: biometric-gated secret reveal, wallet
   registry/address safeguards, authenticated wallet
