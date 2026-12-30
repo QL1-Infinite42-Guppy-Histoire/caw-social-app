@@ -33,6 +33,7 @@ import { HuntersSwapModal } from '../screens/HuntersSwapScreen';
 import { BurnHawkModal } from '../screens/BurnHawkScreen';
 import { NameMarketModal } from '../screens/NameMarketScreen';
 import { BridgeModal } from '../screens/BridgeScreen';
+import { OnionModal } from '../screens/OnionScreen';
 
 /**
  * The X-style left drawer (v0.6.2, user instruction
@@ -107,6 +108,7 @@ export default function Drawer({
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [nameMarketOpen, setNameMarketOpen] = useState(false);
   const [ethQl1Open, setEthQl1Open] = useState(false);
+  const [onionOpen, setOnionOpen] = useState(false);
   const anim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -190,6 +192,10 @@ export default function Drawer({
   const openEthQl1 = () => {
     onClose();
     setEthQl1Open(true);
+  };
+  const openOnion = () => {
+    onClose();
+    setOnionOpen(true);
   };
 
   const translateX = anim.interpolate({
@@ -343,6 +349,11 @@ export default function Drawer({
               label={tr('drawer.ethQl1')}
               onPress={openEthQl1}
             />
+            <DrawerRow
+              icon={<RepeatIcon size={23} color="#0f1419" />}
+              label={tr('drawer.onion')}
+              onPress={openOnion}
+            />
 
             <View style={styles.hairline} />
 
@@ -373,6 +384,10 @@ export default function Drawer({
       <BridgeModal
         visible={ethQl1Open}
         onClose={() => setEthQl1Open(false)}
+      />
+      <OnionModal
+        visible={onionOpen}
+        onClose={() => setOnionOpen(false)}
       />
       <Modal
         visible={bookmarksOpen}
