@@ -30,7 +30,7 @@ import { backArrow } from '../lib/rtl';
  * says so — censorship resistance for access, not anonymity
  * for posting.
  */
-export const CAW_ONION_ADDRESS = '';
+export const CAW_ONION_ADDRESS = '6qbkg4g34dek23ynduxgaj4sx3pvkgkts7ljdpmehqnsrpqvgrumbyyd.onion';
 
 export function OnionModal({
   visible,
